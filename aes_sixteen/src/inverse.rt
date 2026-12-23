@@ -1,0 +1,84 @@
+// Copyright 2026 The aes-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The steps of the inverse cipher, on whole planes, so each does the same to all 16 blocks.
+
+ghost { from std.List use map };
+
+use crate::planes::{Planes, not, xor};
+use crate::sbox;
+use crate::steps::{add, double, mix_columns, turn2};
+use std::simd::u8x32;
+
+/// The inverse of the S-box's affine map, with its constant: bit i becomes the sum of the bits i + 2, i + 5 and
+/// i + 7, plus bit i of 0x05.
+#[inline(always)]
+fn unaffine(s: Planes) -> Planes
+    ensures { (r h : ℕ) → r < 8 → h < 2 → specs.block result r h ≡ map specs.unaffine (specs.block s r h) }
+{
+    let u0 = xor(s.p2, s.p5);
+    let v0 = xor(u0, s.p7);
+    let q0 = not(v0);
+    let u1 = xor(s.p3, s.p6);
+    let q1 = xor(u1, s.p0);
+    let u2 = xor(s.p4, s.p7);
+    let v2 = xor(u2, s.p1);
+    let q2 = not(v2);
+    let u3 = xor(s.p5, s.p0);
+    let q3 = xor(u3, s.p2);
+    let u4 = xor(s.p6, s.p1);
+    let q4 = xor(u4, s.p3);
+    let u5 = xor(s.p7, s.p2);
+    let q5 = xor(u5, s.p4);
+    let u6 = xor(s.p0, s.p3);
+    let q6 = xor(u6, s.p5);
+    let u7 = xor(s.p1, s.p4);
+    let q7 = xor(u7, s.p6);
+    Planes { p0: q0, p1: q1, p2: q2, p3: q3, p4: q4, p5: q5, p6: q6, p7: q7 }
+}
+
+/// INVSUBBYTES on every byte. The S-box is an affine map A after the inverse in the field, so its inverse is the
+/// inverse of A, the S-box, and the inverse of A again: A⁻¹ (A (A⁻¹ y)⁻¹) = (A⁻¹ y)⁻¹.
+#[inline(always)]
+pub(crate) fn inv_sub_bytes(s: Planes) -> Planes
+    ensures { (r h : ℕ) → r < 8 → h < 2 → specs.block result r h ≡ specs.inv_sub_bytes (specs.block s r h) }
+{
+    unaffine(sbox::sub_bytes(unaffine(s)))
+}
+
+#[inline(always)]
+fn row_unshift(x: u8x32) -> u8x32
+    ensures { (r h : ℕ) → h < 2 → specs.line result r h ≡ specs.picked specs.false specs.unshifted (specs.line x r h) }
+{
+    x.swizzle([
+        0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3, 16, 29, 26, 23, 20, 17, 30, 27,
+        24, 21, 18, 31, 28, 25, 22, 19,
+    ])
+}
+
+#[inline(always)]
+pub(crate) fn unshift_rows(s: Planes) -> Planes
+    ensures { (r h : ℕ) → h < 2 → specs.block result r h ≡ specs.inv_shift_rows (specs.block s r h) }
+{
+    Planes {
+        p0: row_unshift(s.p0),
+        p1: row_unshift(s.p1),
+        p2: row_unshift(s.p2),
+        p3: row_unshift(s.p3),
+        p4: row_unshift(s.p4),
+        p5: row_unshift(s.p5),
+        p6: row_unshift(s.p6),
+        p7: row_unshift(s.p7),
+    }
+}
+
+/// INVMIXCOLUMNS is MIXCOLUMNS after a cheaper step: with the bytes a, b, c and d of a column, u = 4 • (a + c) is
+/// added to a and c, and v = 4 • (b + d) to b and d.
+#[inline(always)]
+pub(crate) fn unmix_columns(s: Planes) -> Planes
+    ensures { (r h : ℕ) → h < 2 → specs.block result r h ≡ specs.inv_mix_columns (specs.block s r h) }
+{
+    let pairs = add(s, turn2(s));
+    let fours = double(double(pairs));
+    mix_columns(add(s, fours))
+}

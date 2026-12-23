@@ -38,7 +38,7 @@ all-small : all_below 256 (λ b. xtimes b / 256) (λ _. 0) ≡ true
 unfolding all_below xtimes
 all-small = refl
 
-xtimes-small : (b : ℕ) → b < 256 → xtimes b < 256
+pub xtimes-small : (b : ℕ) → b < 256 → xtimes b < 256
 xtimes-small b small = omega (each_below 256 (λ b. xtimes b / 256) (λ _. 0) all-small b small)
 
 -- ---- Lists of 16 bytes
@@ -82,7 +82,7 @@ rest-small p = record { each = λ i. p.each (suc i) }
 
 -- ---- Products
 
-times-small : (n c b : ℕ) → b < 2 ^ 8 → times n c b < 2 ^ 8
+pub times-small : (n c b : ℕ) → b < 2 ^ 8 → times n c b < 2 ^ 8
 unfolding times
 times-small zero c b small = omega
 times-small (suc n) c b small =
@@ -95,7 +95,7 @@ times-small (suc n) c b small =
 regroup : (a b c d : ℕ) → bit_xor (bit_xor a b) (bit_xor c d) ≡ bit_xor (bit_xor a c) (bit_xor b d)
 regroup a b c d = simp sorted
 
-times-xor : (n c a b : ℕ) → a < 2 ^ 8 → b < 2 ^ 8 → times n c (bit_xor a b) ≡ bit_xor (times n c a) (times n c b)
+pub times-xor : (n c a b : ℕ) → a < 2 ^ 8 → b < 2 ^ 8 → times n c (bit_xor a b) ≡ bit_xor (times n c a) (times n c b)
 unfolding times
 times-xor zero c a b p q = refl
 times-xor (suc n) c a b p q =
@@ -399,7 +399,7 @@ append-small : (s t : List ℕ) → Small s → Small t → Small (s ++ t)
 append-small [] t p q = q
 append-small (x ∷ s) t p q = more (p.each 0) (append-small s t (rest-small p) q)
 
-take-small : (n : ℕ) (l : List ℕ) → Small l → Small (take n l)
+pub take-small : (n : ℕ) (l : List ℕ) → Small l → Small (take n l)
 take-small zero l p = none
 take-small (suc n) [] p = none
 take-small (suc n) (x ∷ l) p = more (p.each 0) (take-small n l (rest-small p))
@@ -523,7 +523,7 @@ decrypt-encrypt key p k b =
     inv_cipher-undoes (schedule key) (Nr key) p (keyed-schedule key k) (b.0, each-small p b.1) omega
 
 -- Each byte of a small list is a byte.
-small-bytes : (s : List ℕ) → Small s → (i x : ℕ) → get_elem? s i ≡ some x → x < 2 ^ 8
+pub small-bytes : (s : List ℕ) → Small s → (i x : ℕ) → get_elem? s i ≡ some x → x < 2 ^ 8
 unfolding get_elem? get_or
 small-bytes [] sm i x at = absurd (cc at)
 small-bytes (y ∷ r) sm zero x at = let e : y ≡ x = cc at in omega (sm.each 0, e)

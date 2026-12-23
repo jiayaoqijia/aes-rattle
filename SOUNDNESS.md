@@ -11,8 +11,11 @@ has the details.
 `encrypt key block` and `decrypt_block` gives `decrypt key block`, as
 [`aes_core/specs/Fips.antt`](aes_core/specs/Fips.antt) defines them: the key schedule, `SubBytes`, `ShiftRows`,
 `MixColumns`, `AddRoundKey` and their inverses. The methods on many blocks give the list of those, and
-`encrypt_sixteen`, which counter mode uses, gives the same for 16 blocks at once, though it computes them bit by bit in
-vectors.
+`encrypt_sixteen` and `decrypt_sixteen`, which counter mode and CBC decryption use, give the same for 16 blocks at once,
+though they compute them bit by bit in vectors. Single blocks, too, go through that code, beside 15 blocks of zeros.
+The inverse S-box of that code is the S-box between two affine maps, which a proof checks on all 256 bytes against
+INVSBOX of the standard, and its INVMIXCOLUMNS is MIXCOLUMNS after another step, which a proof checks entry by entry of
+the matrix.
 
 **Decryption undoes encryption.** [`aes_core/specs/Lemmas/Inverse.antt`](aes_core/specs/Lemmas/Inverse.antt) proves
 `decrypt key (encrypt key p) ≡ p` for every key of 16, 24 or 32 bytes and every block, from the definitions alone. The

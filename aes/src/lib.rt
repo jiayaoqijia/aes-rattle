@@ -4,10 +4,10 @@
 //! AES-128, AES-192 and AES-256, with the interface of the Rust crate `aes` 0.9.
 //!
 //! A cipher is seen in contracts as its key, a list of 16, 24 or 32 bytes, and each block it gives is `encrypt` or
-//! `decrypt` of FIPS 197 under that key, as `Rattle.aes_core.specs` defines them. Encryption goes 16 blocks at a time
-//! through the bit-sliced code of `aes_sixteen`, and a single block beside 15 of zeros, which is faster than the code
-//! for one. Decryption goes a block at a time through the constant-time code of OpenSSL in `aes_core`. No branch, early
-//! end or table lookup in this source depends on the key or the data. Nothing is proved or measured about timing.
+//! `decrypt` of FIPS 197 under that key, as `Rattle.aes_core.specs` defines them. Both go 16 blocks at a time through
+//! the bit-sliced code of `aes_sixteen`, and a single block beside 15 of zeros, which is faster than the code for one.
+//! No branch, early end or table lookup in this source depends on the key or the data. Nothing is proved or measured
+//! about timing.
 
 #![targets("x86_64-linux")]
 #![total]
@@ -103,4 +103,8 @@ pub trait BlockDecrypt: Drop + Copy {
               ((result ≡ Ok tt) × (out.new ≡ map (decrypt (key self.now)) inp.now))
               ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (out.new ≡ out.old))
         };
+
+    /// Decrypts 16 blocks at once, as 256 bytes: the way that CBC mode uses.
+    fn decrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256]
+        ensures { (j : ℕ) → j < 16 → block_of result j ≡ decrypt (key self.now) (block_of blocks.now j) };
 }

@@ -1,7 +1,7 @@
 // Copyright 2026 The openssl-rattle Authors
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! AES on 16 blocks at once, proved to compute what FIPS 197 defines.
+//! AES on 16 blocks at once, both ways, proved to compute what FIPS 197 defines.
 //!
 //! The 256 bytes are kept bit by bit, in 8 vectors of 32 bytes that are called planes here: plane k has bit k of every
 //! byte. So the S-box is a fixed row of `^` and `&` on whole vectors, and no byte is looked up in a table. Käsper and
@@ -12,14 +12,16 @@
 #![total]
 
 ghost { from native.List use get_or };
-ghost { from Rattle.aes_core.specs use Holds, encrypt };
+ghost { from Rattle.aes_core.specs use Holds, decrypt, encrypt };
 
+mod inverse;
 mod planes;
 mod sbox;
 mod steps;
 
 use aes_core::AES_KEY;
 use core::slice::chunk_at_mut;
+use inverse::{inv_sub_bytes, unmix_columns, unshift_rows};
 use planes::{Planes, turn};
 use std::simd::{ToBytes, u8x32, u64x4};
 use steps::{add_round_key, mix_columns, shift_rows};
@@ -96,6 +98,38 @@ fn encrypt_vectors(inp: &[u8; 256], key: &AES_PLANES) -> [u8x32; 8]
     [t.p0, t.p1, t.p2, t.p3, t.p4, t.p5, t.p6, t.p7]
 }
 
+/// Vector r of the result has the blocks 2r and 2r + 1 of the output, decrypted. The round keys are those of
+/// encryption, taken from the last to the first, as INVCIPHER does.
+#[inline(always)]
+fn decrypt_vectors(inp: &[u8; 256], key: &AES_PLANES) -> [u8x32; 8]
+    ensures {
+        (k : List ℕ) → specs.HoldsPlanes k key.now.keys key.now.rounds →
+          (r h : ℕ) → r < 8 → h < 2 →
+            specs.half (get_or result r []) h ≡ decrypt k (specs.half (take 32 (drop (32 * r) inp.now)) h)
+    }
+{
+    let mut s = add_round_key(
+        turn(Planes {
+            p0: vector(inp, 0),
+            p1: vector(inp, 1),
+            p2: vector(inp, 2),
+            p3: vector(inp, 3),
+            p4: vector(inp, 4),
+            p5: vector(inp, 5),
+            p6: vector(inp, 6),
+            p7: vector(inp, 7),
+        }),
+        &key.keys[key.rounds],
+    );
+    let mut i: usize = 1;
+    while i < key.rounds {
+        s = unmix_columns(add_round_key(inv_sub_bytes(unshift_rows(s)), &key.keys[key.rounds - i]));
+        i += 1;
+    }
+    let t = turn(add_round_key(inv_sub_bytes(unshift_rows(s)), &key.keys[0]));
+    [t.p0, t.p1, t.p2, t.p3, t.p4, t.p5, t.p6, t.p7]
+}
+
 /// The bytes of 8 vectors.
 #[inline(always)]
 fn joined(v: &[u8x32; 8]) -> [u8; 256]
@@ -118,4 +152,14 @@ pub fn AES_encrypt16(inp: &[u8; 256], key: &AES_PLANES) -> [u8; 256]
     }
 {
     joined(&encrypt_vectors(inp, key))
+}
+
+/// Decrypts 16 blocks, each by itself, with the round keys of encryption.
+pub fn AES_decrypt16(inp: &[u8; 256], key: &AES_PLANES) -> [u8; 256]
+    ensures {
+        (k : List ℕ) → specs.HoldsPlanes k key.now.keys key.now.rounds →
+          (j : ℕ) → j < 16 → specs.block_of result j ≡ decrypt k (specs.block_of inp.now j)
+    }
+{
+    joined(&decrypt_vectors(inp, key))
 }

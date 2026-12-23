@@ -9,8 +9,8 @@ ghost { from native.List use drop, take };
 ghost { from std.List use map };
 
 use crate::{BlockDecrypt, BlockEncrypt, InvalidLength, NotEqualError};
-use aes_core::{AES_KEY, AES_decrypt, AES_set_encrypt_key};
-use aes_sixteen::{AES_PLANES, AES_encrypt16};
+use aes_core::{AES_KEY, AES_set_encrypt_key};
+use aes_sixteen::{AES_PLANES, AES_decrypt16, AES_encrypt16};
 use core::slice::{chunk_at_mut, copy_chunk_at};
 use std::fmt;
 use std::marker::Model;
@@ -59,12 +59,15 @@ impl Keys {
         *block = copy_chunk_at::<u8, 16>(ks.as_slice(), 0);
     }
 
+    /// Decrypts one block by the code for 16, beside 15 blocks of zeros, which is faster than the code for one.
     fn decrypt_block(&self, block: &mut [u8; 16])
         ensures { block.new ≡ decrypt self.now block.old }
         ensures undoes { (p : List ℕ) → Block p → block.old ≡ encrypt self.now p → block.new ≡ p }
     {
-        let out = AES_decrypt(&*block, &self.key);
-        *block = out;
+        let mut packed = [0u8; 256];
+        *chunk_at_mut::<u8, 16>(packed.as_mut_slice(), 0) = *block;
+        let ks = AES_decrypt16(&packed, &self.planes);
+        *block = copy_chunk_at::<u8, 16>(ks.as_slice(), 0);
     }
 
     fn encrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16])
@@ -78,7 +81,8 @@ impl Keys {
         ensures { out.new ≡ decrypt self.now inp.now }
         ensures undoes { (p : List ℕ) → Block p → inp.now ≡ encrypt self.now p → out.new ≡ p }
     {
-        *out = AES_decrypt(inp, &self.key);
+        *out = *inp;
+        self.decrypt_block(out);
     }
 
     /// Encrypts 16 blocks all at once, bit by bit in vectors.
@@ -116,14 +120,37 @@ impl Keys {
         }
     }
 
+    /// Decrypts 16 blocks all at once, bit by bit in vectors.
+    fn decrypt_group(&self, group: &mut [[u8; 16]; 16])
+        ensures { group.new ≡ map (decrypt self.now) group.old }
+    {
+        let mut packed = [0u8; 256];
+        let mut k: usize = 0;
+        'pack: while k < 16 {
+            *chunk_at_mut::<u8, 16>(packed.as_mut_slice(), 16 * k) = group[k];
+            k += 1;
+        }
+        let ks = AES_decrypt16(&packed, &self.planes);
+        let mut k: usize = 0;
+        'unpack: while k < 16 {
+            group[k] = copy_chunk_at::<u8, 16>(ks.as_slice(), 16 * k);
+            k += 1;
+        }
+    }
+
     fn decrypt_blocks(&self, blocks: &mut [[u8; 16]])
         ensures { blocks.new ≡ map (decrypt self.now) blocks.old }
     {
         let n = blocks.len();
         let mut i: usize = 0;
+        'groups: while n - i >= 16 {
+            self.decrypt_group(chunk_at_mut::<[u8; 16], 16>(blocks, i));
+            i += 16;
+        }
         'blocks: while i < n {
-            let out = AES_decrypt(&blocks[i], &self.key);
-            blocks[i] = out;
+            let mut block = blocks[i];
+            self.decrypt_block(&mut block);
+            blocks[i] = block;
             i += 1;
         }
     }
@@ -150,15 +177,11 @@ impl Keys {
               ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (out.new ≡ out.old))
         }
     {
-        let n = inp.len();
-        if n != out.len() {
+        if inp.len() != out.len() {
             return Err(NotEqualError);
         }
-        let mut i: usize = 0;
-        'blocks: while i < n {
-            out[i] = AES_decrypt(&inp[i], &self.key);
-            i += 1;
-        }
+        out.copy_from_slice(inp);
+        self.decrypt_blocks(out);
         Ok(())
     }
 
@@ -166,6 +189,12 @@ impl Keys {
         ensures { (j : ℕ) → j < 16 → block_of result j ≡ encrypt self.now (block_of blocks.now j) }
     {
         AES_encrypt16(blocks, &self.planes)
+    }
+
+    fn decrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256]
+        ensures { (j : ℕ) → j < 16 → block_of result j ≡ decrypt self.now (block_of blocks.now j) }
+    {
+        AES_decrypt16(blocks, &self.planes)
     }
 }
 
@@ -262,6 +291,10 @@ impl BlockDecrypt for Aes128 {
 
     fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
         self.keys.decrypt_blocks_b2b(inp, out)
+    }
+
+    fn decrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256] {
+        self.keys.decrypt_sixteen(blocks)
     }
 }
 
@@ -423,6 +456,10 @@ impl BlockDecrypt for Aes128Dec {
     fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
         self.keys.decrypt_blocks_b2b(inp, out)
     }
+
+    fn decrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256] {
+        self.keys.decrypt_sixteen(blocks)
+    }
 }
 
 impl From<&Aes128Enc> for Aes128Dec {
@@ -530,6 +567,10 @@ impl BlockDecrypt for Aes192 {
 
     fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
         self.keys.decrypt_blocks_b2b(inp, out)
+    }
+
+    fn decrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256] {
+        self.keys.decrypt_sixteen(blocks)
     }
 }
 
@@ -691,6 +732,10 @@ impl BlockDecrypt for Aes192Dec {
     fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
         self.keys.decrypt_blocks_b2b(inp, out)
     }
+
+    fn decrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256] {
+        self.keys.decrypt_sixteen(blocks)
+    }
 }
 
 impl From<&Aes192Enc> for Aes192Dec {
@@ -798,6 +843,10 @@ impl BlockDecrypt for Aes256 {
 
     fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
         self.keys.decrypt_blocks_b2b(inp, out)
+    }
+
+    fn decrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256] {
+        self.keys.decrypt_sixteen(blocks)
     }
 }
 
@@ -958,6 +1007,10 @@ impl BlockDecrypt for Aes256Dec {
 
     fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
         self.keys.decrypt_blocks_b2b(inp, out)
+    }
+
+    fn decrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256] {
+        self.keys.decrypt_sixteen(blocks)
     }
 }
 

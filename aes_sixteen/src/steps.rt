@@ -73,7 +73,7 @@ fn turn1(s: Planes) -> Planes
 }
 
 #[inline(always)]
-fn turn2(s: Planes) -> Planes
+pub(crate) fn turn2(s: Planes) -> Planes
     ensures { (r h : ℕ) → h < 2 → specs.block result r h ≡ specs.picked 0 specs.turned2 (specs.block s r h) }
 {
     Planes {
@@ -90,7 +90,7 @@ fn turn2(s: Planes) -> Planes
 
 /// The sum of each two bytes.
 #[inline(always)]
-fn add(s: Planes, t: Planes) -> Planes
+pub(crate) fn add(s: Planes, t: Planes) -> Planes
     ensures { (r h : ℕ) → specs.block result r h ≡ specs.sum (specs.block s r h) (specs.block t r h) }
 {
     Planes {
@@ -114,7 +114,7 @@ pub(crate) fn add_round_key(s: Planes, key: &Planes) -> Planes
 
 /// XTIMES of each byte: the bits go up by one place, and the one that falls out adds 0x1b.
 #[inline(always)]
-fn double(s: Planes) -> Planes
+pub(crate) fn double(s: Planes) -> Planes
     ensures { (r h : ℕ) → specs.block result r h ≡ map specs.xtimes (specs.block s r h) }
 {
     Planes {

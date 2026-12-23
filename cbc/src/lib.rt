@@ -67,7 +67,8 @@ fn chain_in_place<C: BlockEncrypt>(cipher: &C, iv: &mut [u8; 16], buf: &mut [u8]
     }
 }
 
-/// Decrypts n blocks of `buf` in place, chained from `iv`, and leaves the last cipher block in `iv`.
+/// Decrypts n blocks of `buf` in place, chained from `iv`, and leaves the last cipher block in `iv`. Each block needs
+/// only the cipher block before it, so 16 are decrypted at once, and then chained.
 fn unchain_in_place<C: BlockDecrypt>(cipher: &C, iv: &mut [u8; 16], buf: &mut [u8], n: usize)
     requires { 16 * n ≤ length buf.old }
     ensures {
@@ -76,6 +77,19 @@ fn unchain_in_place<C: BlockDecrypt>(cipher: &C, iv: &mut [u8; 16], buf: &mut [u
     }
 {
     let mut b: usize = 0;
+    'groups: while n - b >= 16 {
+        let sealed = copy_chunk_at::<u8, 256>(buf, 16 * b);
+        let plain = cipher.decrypt_sixteen(&sealed);
+        let mut j: usize = 0;
+        'group: while j < 16 {
+            let mut block = copy_chunk_at::<u8, 16>(plain.as_slice(), 16 * j);
+            add(block.as_mut_slice(), iv.as_slice());
+            *chunk_at_mut::<u8, 16>(buf, 16 * (b + j)) = block;
+            *iv = copy_chunk_at::<u8, 16>(sealed.as_slice(), 16 * j);
+            j += 1;
+        }
+        b += 16;
+    }
     'blocks: while b < n {
         let sealed = copy_chunk_at::<u8, 16>(buf, 16 * b);
         let mut block = sealed;
