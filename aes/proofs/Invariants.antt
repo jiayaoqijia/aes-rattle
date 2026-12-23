@@ -2,7 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.aes.crate.given use
-    keys-impl-Keys-decrypt_blocks-given, keys-impl-Keys-decrypt_blocks_b2b-given, keys-impl-Keys-encrypt_blocks-given,
+    keys-impl-Keys-decrypt_blocks-given, keys-impl-Keys-decrypt_group-given, keys-impl-Keys-encrypt_blocks-given,
     keys-impl-Keys-encrypt_group-given
 from Rattle.aes_core.specs use decrypt, encrypt
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
@@ -43,18 +43,30 @@ keys-impl-Keys-encrypt_group = record {
 
 abbrev pub keys-impl-Keys-decrypt_blocks {𝓁} : keys-impl-Keys-decrypt_blocks-given {𝓁, _}
 keys-impl-Keys-decrypt_blocks = record {
-  blocks = λ now. (now.n ≡ length now.blocks-initial.old) × (now.i ≤ now.n) ×
+  groups = λ now. (now.n ≡ length now.args.blocks.old) × (now.i ≤ now.n) ×
     (now.blocks.old ≡
-      map (decrypt (take now.fields_of-self.len now.fields_of-self.secret)) (take now.i now.blocks-initial.old)
-        ++ drop now.i now.blocks-initial.old);
+      map (decrypt now.self.now) (take now.i now.args.blocks.old)
+        ++ drop now.i now.args.blocks.old);
+  groups-measure = λ now. now.n - now.i;
+  blocks = λ now. (now.n ≡ length now.args.blocks.old) × (now.i ≤ now.n) ×
+    (now.blocks.old ≡
+      map (decrypt now.self.now) (take now.i now.args.blocks.old)
+        ++ drop now.i now.args.blocks.old);
   blocks-measure = λ now. now.n - now.i;
 }
 
-abbrev pub keys-impl-Keys-decrypt_blocks_b2b {𝓁} : keys-impl-Keys-decrypt_blocks_b2b-given {𝓁, _}
-keys-impl-Keys-decrypt_blocks_b2b = record {
-  blocks = λ now. (now.n ≡ length now.inp.now) × (now.n ≡ length now.out-initial.old) × (now.i ≤ now.n) ×
-    (now.out.old ≡
-      map (decrypt (take now.fields_of-self.len now.fields_of-self.secret)) (take now.i now.inp.now)
-        ++ drop now.i now.out-initial.old);
-  blocks-measure = λ now. now.n - now.i;
+abbrev pub keys-impl-Keys-decrypt_group {𝓁} : keys-impl-Keys-decrypt_group-given {𝓁, _}
+keys-impl-Keys-decrypt_group = record {
+  pack = λ now. (now.k ≤ 16) × (length now.packed ≡ 256)
+    × ((q : ℕ) → q < now.k → get_elem? now.group.old q ≡ some (take 16 (drop (16 * q) now.packed)));
+  pack-measure = λ now. 16 - now.k;
+  unpack = λ now. (now.k ≤ 16) × (length now.group-initial.old ≡ 16)
+    × ((q : ℕ) → q < 16 → get_elem? now.group-initial.old q ≡ some (take 16 (drop (16 * q) now.packed)))
+    × ((q : ℕ) → q < 16 →
+        take 16 (drop (16 * q) now.ks)
+          ≡ decrypt (take now.fields_of-self.len now.fields_of-self.secret) (take 16 (drop (16 * q) now.packed)))
+    × (now.group.old ≡
+        map (decrypt (take now.fields_of-self.len now.fields_of-self.secret)) (take now.k now.group-initial.old)
+          ++ drop now.k now.group-initial.old);
+  unpack-measure = λ now. 16 - now.k;
 }

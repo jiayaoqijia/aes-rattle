@@ -66,9 +66,9 @@
 >   `StreamCipher`, `BlockModeEncrypt` and the rest), paddings other than PKCS #7, `zeroize`, and a `no_std` build.
 > - **Limits:** constant time is not proved, nor measured. The source has no branch, early end, table lookup or memory
 >   address that depends on a key, a block or a text, but the compiler and the processor decide what runs. Without
->   AES-NI the port is **6 to 8 times slower than the Rust crate with AES-NI** for CTR and for many blocks, **about 25
->   times slower** for one block and CBC encryption, and **200 to 330 times slower** for decryption, which has no code
->   for many blocks at once ([Benchmarks](#benchmarks)).
+>   AES-NI the port is **5 to 8 times slower than the Rust crate with AES-NI** for CTR, for CBC decryption and for many
+>   blocks either way, and **about 25 times slower** for one block and for CBC encryption, which must go a block at a
+>   time ([Benchmarks](#benchmarks)).
 
 AES encrypts a block of 16 bytes with a key of 16, 24 or 32 bytes, and modes such as CTR and CBC make a cipher of it
 for messages of any length. The RustCrypto crates `aes`, `ctr` and `cbc` are the usual ones in Rust. This port has
@@ -112,13 +112,14 @@ assert!(back == Ok(msg.to_vec()));
 
 - **All nine types** of `aes`: `Aes128`, `Aes192` and `Aes256`, which encrypt and decrypt, and the halves `Aes128Enc`,
   `Aes128Dec` and so on, with the conversions of the crate between them.
-- **One block or many**, in place or into another buffer. `encrypt_blocks` takes 16 blocks at a time through the
-  bitsliced code, and so does `encrypt_block`, beside 15 blocks of zeros, which is 2.5 times faster than the code for
-  one block.
+- **One block or many**, in place or into another buffer, both ways. `encrypt_blocks` and `decrypt_blocks` take 16
+  blocks at a time through the bitsliced code, and so do `encrypt_block` and `decrypt_block`, beside 15 blocks of
+  zeros, which is 2.5 times faster than the code for one block.
 - **The six counter flavors** of `ctr`: `Ctr32BE`, `Ctr32LE`, `Ctr64BE`, `Ctr64LE`, `Ctr128BE` and `Ctr128LE`, with
   `try_seek`, `try_current_pos` and `check_remaining`. CTR encrypts 16 counter blocks at a time.
 - **CBC with PKCS #7**, as `block-padding` 0.4 does it: in place, buffer to buffer, or into a `Vec`, and one block at a
-  time without padding. The check of a padding looks at all 16 bytes of the last block, whatever they are.
+  time without padding. Decryption takes 16 blocks at once, since each needs only the cipher block before it. The
+  check of a padding looks at all 16 bytes of the last block, whatever they are.
 - **Theorems for callers**: decryption undoes encryption, a key stream in pieces is the stream at once, and CBC gives
   back the text. [`example`](example) proves a function with the last.
 
@@ -282,36 +283,46 @@ oracles, which depend on what a program tells others. A program can still end be
 ## What it took
 
 Lines, without comments and blank ones. The parts from openssl-rattle came with their proofs; the lemma that a key of
-any size gives round keys, which `decrypt-encrypt` needs, is new.
+any size gives round keys, which `decrypt-encrypt` needs, is new, and so is the inverse cipher on 16 blocks.
 
 | Part | Code | Contracts and specification | Proofs |
 |:--|--:|--:|--:|
-| `aes`, `ctr` and `cbc`, new here | 1,253 | 378 | 1,387 |
+| `aes`, `ctr` and `cbc`, new here | 1,308 | 381 | 1,580 |
+| The inverse cipher on 16 blocks, new here in `aes_sixteen` | 91 | 28 | 282 |
 | `aes_core`, `aes_sixteen` and `aes_ctr`, from openssl-rattle | 755 | 408 | 3,708 |
 
 Most of the new proof is about places in buffers: that 16 blocks packed into 256 bytes come back in their places, that
 the key stream left over from one call is the start of the next, and that the padding is read where it was written.
+The inverse cipher was short to prove, since it reuses the S-box and MIXCOLUMNS of encryption, which were proved
+already: one check over the 256 bytes, and one over each entry of the inverse matrix.
 
 ## Design
 
 **One block.** `aes_core` is the half of OpenSSL's `aes_core.c` for `OPENSSL_AES_CONST_TIME`: the S-box is computed
-from the inverse in GF(2^8), on eight bytes at once in a 64-bit word, and no table is read. Decryption uses it.
+from the inverse in GF(2^8), on eight bytes at once in a 64-bit word, and no table is read. Its key schedule gives the
+round keys.
 
 **Sixteen blocks.** `aes_sixteen` keeps 256 bytes bit by bit, in 8 vectors of 32 bytes: vector `k` has bit `k` of
 every byte. The S-box is then a fixed row of 115 `^` and `&` on whole vectors, and the rows and columns move by
-shuffles. It encrypts only. CTR uses it for 16 counter blocks at a time, `encrypt_blocks` for 16 blocks at a time, and
-`encrypt_block` with one block and 15 blocks of zeros, since that is still 2.5 times as fast as the code for one.
+shuffles. CTR uses it for 16 counter blocks at a time, `encrypt_blocks` and `decrypt_blocks` for 16 blocks at a time,
+and `encrypt_block` and `decrypt_block` with one block and 15 blocks of zeros, since that is still 2.5 times as fast as
+the code for one.
+
+**Sixteen blocks back.** The inverse cipher takes the round keys of encryption from the last to the first, as
+INVCIPHER of FIPS 197 does. INVSUBBYTES is the S-box between two copies of the inverse A⁻¹ of its affine map:
+A⁻¹ (S (A⁻¹ y)) is (A⁻¹ y)⁻¹, 18 more gates on each side of the 115. INVMIXCOLUMNS is MIXCOLUMNS after a cheaper step,
+which adds 4 • (a + c) to the bytes a and c of each column, and 4 • (b + d) to b and d. INVSHIFTROWS is a shuffle.
 
 ```mermaid
 flowchart LR
     k["key"] --> s["<b>key schedule</b><br/>aes_core"]
-    s --> one["<b>one block</b><br/>aes_core:<br/>decrypt_block"]
     s --> p["<b>planes</b><br/>round keys, bit by bit"]
     p --> six["<b>16 blocks</b><br/>aes_sixteen:<br/>encrypt_block, encrypt_blocks,<br/>CTR"]
-    one --> cbcd["CBC decryption"]
+    p --> back["<b>16 blocks back</b><br/>aes_sixteen:<br/>decrypt_block, decrypt_blocks"]
     six --> cbce["CBC encryption"]
+    back --> cbcd["CBC decryption"]
     classDef step fill:#d0ebff,stroke:#1971c2,color:#1b1b1b
-    class s,p,one,six step
+    class s,p,six,back step
 ```
 
 **Counter mode.** A `Ctr` keeps its cipher, its first counter block, how many blocks it has used, and the bytes of the
@@ -332,7 +343,7 @@ and the output of `decrypt_padded_b2b` hold the decrypted blocks.
 |:--|:--|
 | Ciphers | `Aes128`, `Aes192`, `Aes256`, `Aes128Enc` to `Aes256Enc`, `Aes128Dec` to `Aes256Dec`, with `new`, `new_from_slice`, `key_size`, `block_size`, `Clone`, `Copy`, `Debug`, and `From` of `Aes128Enc` into `Aes128` and `Aes128Dec`, and so on |
 | `BlockEncrypt` | `encrypt_block`, `encrypt_block_b2b`, `encrypt_blocks`, `encrypt_blocks_b2b`, `encrypt_sixteen` |
-| `BlockDecrypt` | `decrypt_block`, `decrypt_block_b2b`, `decrypt_blocks`, `decrypt_blocks_b2b` |
+| `BlockDecrypt` | `decrypt_block`, `decrypt_block_b2b`, `decrypt_blocks`, `decrypt_blocks_b2b`, `decrypt_sixteen` |
 | `ctr` | `Ctr32BE`, `Ctr32LE`, `Ctr64BE`, `Ctr64LE`, `Ctr128BE`, `Ctr128LE`, with `inner_iv_init`, `check_remaining`, `try_apply_keystream`, `apply_keystream`, `try_apply_keystream_b2b`, `try_write_keystream`, `try_seek`, `seek`, `try_current_pos`, `get_core`, `Clone`, `Debug` |
 | `cbc` | `Encryptor` and `Decryptor`, with `inner_iv_init`, `iv_state`, `set_iv`, `encrypt_block` or `decrypt_block`, `encrypt_padded`, `encrypt_padded_b2b`, `encrypt_padded_vec`, `decrypt_padded`, `decrypt_padded_b2b`, `decrypt_padded_vec`, `Clone`, `Debug` |
 | Errors | `InvalidLength`, `NotEqualError`, `StreamCipherError`, `OverflowError`, `PadError`, `UnpadError`, with `Debug`, `Display`, `PartialEq` and `std::error::Error` |
@@ -347,7 +358,6 @@ cipher first.
 - The traits of `cipher` 0.5 as traits: `KeyInit`, `KeyIvInit`, `InnerIvInit`, `StreamCipher`, `StreamCipherSeek`,
   `BlockModeEncrypt`, `BlockModeDecrypt` and the rest, and `try_current_pos` into other integer types than `u64`.
 - The paddings `ZeroPadding`, `Iso7816`, `AnsiX923` and `NoPadding`, and the `inout` methods.
-- Many blocks at once for decryption. CBC decryption and `decrypt_blocks` go one block at a time.
 - `zeroize`, and a `no_std` build.
 - A proof about time. See the box at the top.
 
@@ -410,7 +420,7 @@ Every status, every buffer after the call and every length agree. The [quickstar
 [`example`](example) checks the vectors of FIPS 197 for AES-128 and AES-256 and of NIST SP 800-38A for CTR and CBC.
 
 <details>
-<summary><b>Eighteen planted bugs, and the build refused each of them</b></summary>
+<summary><b>Twenty-three planted bugs, and the build refused each of them</b></summary>
 
 A contract can be proved and still say too little. As a check on that, these bugs were planted one at a time:
 
@@ -431,6 +441,11 @@ A contract can be proved and still say too little. As a check on that, these bug
 - `decrypt_padded_vec` refuses every text
 - `encrypt_blocks` takes a group of 16 when only 15 blocks are left
 - `encrypt_blocks_b2b` takes an output longer than the input
+- the inverse of the S-box's affine map forgets bit 0 of its constant
+- INVSHIFTROWS turns row 1 the wrong way
+- INVMIXCOLUMNS adds 2 • (a + c) where it should add 4 • (a + c)
+- the inverse cipher takes the round keys in the order of encryption
+- CBC decryption of 16 blocks chains each to the plain block before it
 - `decrypt_padded` refuses a text of an odd number of blocks
 
 Each time the build stopped with a goal that was open or false for some value, and made no executable. Bugs that the
@@ -447,25 +462,23 @@ fixsliced AES. Each figure is the best of three runs of nine.
 
 | Cipher | Call | Length | This port | Rust | Rust with AVX2 | Rust, soft | Port ÷ Rust | Port ÷ soft |
 |:--|:--|:--|--:|--:|--:|--:|--:|--:|
-| Aes128 | `encrypt_block` | 16 B | 446 ns | 17.6 ns | 17.6 ns | 470 ns | 25× | 0.95× |
-| Aes128 | `encrypt_blocks` | 1 MiB | 1.84 ms | 245 µs | 238 µs | 7.72 ms | 8× | 0.24× |
-| Aes128 | `decrypt_blocks` | 1 MiB | 82 ms | 247 µs | 247 µs | 8.48 ms | 332× | 9.7× |
-| Aes128 | `Ctr128BE` | 1 MiB | 1.89 ms | 342 µs | 311 µs | 7.86 ms | 6× | 0.24× |
-| Aes128 | `encrypt_padded_vec` | 1 MiB | 29.7 ms | 1.22 ms | 1.22 ms | 31.5 ms | 24× | 0.94× |
-| Aes128 | `decrypt_padded_vec` | 1 MiB | 82.2 ms | 400 µs | 576 µs | 8.72 ms | 206× | 9.4× |
-| Aes256 | `encrypt_block` | 16 B | 611 ns | 23.6 ns | 23.6 ns | 732 ns | 26× | 0.83× |
+| Aes128 | `encrypt_block` | 16 B | 444 ns | 17.6 ns | 17.6 ns | 470 ns | 25× | 0.95× |
+| Aes128 | `encrypt_blocks` | 1 MiB | 1.85 ms | 245 µs | 238 µs | 7.72 ms | 8× | 0.24× |
+| Aes128 | `decrypt_blocks` | 1 MiB | 2.00 ms | 247 µs | 247 µs | 8.48 ms | 8× | 0.24× |
+| Aes128 | `Ctr128BE` | 1 MiB | 1.9 ms | 342 µs | 311 µs | 7.86 ms | 6× | 0.24× |
+| Aes128 | `encrypt_padded_vec` | 1 MiB | 29.8 ms | 1.22 ms | 1.22 ms | 31.5 ms | 24× | 0.94× |
+| Aes128 | `decrypt_padded_vec` | 1 MiB | 2.14 ms | 400 µs | 576 µs | 8.72 ms | 5× | 0.25× |
+| Aes256 | `encrypt_block` | 16 B | 606 ns | 23.6 ns | 23.6 ns | 732 ns | 26× | 0.83× |
 | Aes256 | `encrypt_blocks` | 1 MiB | 2.51 ms | 345 µs | 344 µs | 10.2 ms | 7× | 0.25× |
-| Aes256 | `decrypt_blocks` | 1 MiB | 115 ms | 345 µs | 344 µs | 11.4 ms | 335× | 10× |
-| Aes256 | `Ctr128BE` | 1 MiB | 2.58 ms | 439 µs | 421 µs | 10.3 ms | 6× | 0.25× |
+| Aes256 | `decrypt_blocks` | 1 MiB | 2.72 ms | 345 µs | 344 µs | 11.4 ms | 8× | 0.24× |
+| Aes256 | `Ctr128BE` | 1 MiB | 2.57 ms | 439 µs | 421 µs | 10.3 ms | 6× | 0.25× |
 | Aes256 | `encrypt_padded_vec` | 1 MiB | 40.7 ms | 1.62 ms | 1.62 ms | 43 ms | 25× | 0.95× |
-| Aes256 | `decrypt_padded_vec` | 1 MiB | 116 ms | 496 µs | 687 µs | 11.8 ms | 233× | 9.8× |
+| Aes256 | `decrypt_padded_vec` | 1 MiB | 2.86 ms | 496 µs | 687 µs | 11.8 ms | 6× | 0.24× |
 
-**How much slower than AES-NI.** CTR and `encrypt_blocks` take 16 blocks at once, and are 6 to 8 times slower than the
-crate with AES-NI, and four times faster than the crate's own code without it. One block, and CBC encryption, which
-must go a block at a time, are about 25 times slower than with AES-NI, and as fast as the crate's code without it.
-Decryption has no code for many blocks at once: `decrypt_blocks` and CBC decryption are 200 to 330 times slower than
-with AES-NI, and 10 times slower than the crate without it. Prefer CTR, or encryption of many blocks, where speed
-matters. Times for 1 KiB are in the same ratios.
+**How much slower than AES-NI.** CTR, `encrypt_blocks`, `decrypt_blocks` and CBC decryption take 16 blocks at once,
+and are 5 to 8 times slower than the crate with AES-NI, and four times faster than the crate's own code without it.
+One block, and CBC encryption, which must go a block at a time, are about 25 times slower than with AES-NI, and as fast
+as the crate's code without it. Prefer CTR, where speed matters. Times for 1 KiB are in the same ratios.
 
 ## FAQ
 

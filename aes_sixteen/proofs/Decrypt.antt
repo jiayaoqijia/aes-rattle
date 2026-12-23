@@ -1,0 +1,320 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The inverse cipher on 16 blocks. INVSUBBYTES is the S-box between two affine maps, which is checked on all 256
+-- bytes, and INVMIXCOLUMNS is MIXCOLUMNS after a step that adds 4 • (a + c) to a and c, and 4 • (b + d) to b and d,
+-- in each column a, b, c, d. Both sides are linear, so it is checked for each byte of a column by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Decrypt ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_xor, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aes_core.specs.Lemmas.Products use sorted, xtimes-xor
+from Rattle.aes_core.specs.Lemmas.Tables use all_below, each_below
+from Rattle.aes_core.specs.Fips use
+    decrypt, from_bits, inv_cipher, inv_mix_columns, inv_rounds, inv_sbox, inv_shift_rows, inv_sub_bytes, mix_columns,
+    mul, place, power, round_key, sbox, sboxes, schedule, sub_bytes, sum, times, xtimes
+from Rattle.aes_core.specs.Lemmas.Inverse use times-small, times-xor, xtimes-small
+from Rattle.aes_sixteen.crate.needs use
+    AES_decrypt16-returns-goal, decrypt_vectors-loop-i-init-goal, decrypt_vectors-loop-i-preserved-goal,
+    decrypt_vectors-returns-goal, inverse-inv_sub_bytes-returns-goal, inverse-row_unshift-returns-goal,
+    inverse-unaffine-returns-goal, inverse-unmix_columns-returns-goal, inverse-unshift_rows-returns-goal
+from Rattle.aes_sixteen.crate.proofs.Bits use all8, of_all8
+from Rattle.aes_sixteen.crate.proofs.Blocks use
+    block-half, both, by-halves, byte-small, from_lines, loaded, read, same16, same_order
+from Rattle.aes_sixteen.specs.Layout use
+    Planes, bit, block, block_of, byte_at, half, none, number, picked, plane, sixteen, turned2, unaffine, unshifted, xor
+from native.Bits use bit_xor-lt-two-pow, test_bit
+from native.Bool use eqb
+from native.List use drop, get_or, take
+from std.Bool use Bool, false, not, true
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- INVSUBBYTES
+
+abbrev unaffine-right : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → Bool
+unaffine-right b0 b1 b2 b3 b4 b5 b6 b7 =
+    eqb
+      (number (not (xor (xor b2 b5) b7)) (xor (xor b3 b6) b0) (not (xor (xor b4 b7) b1)) (xor (xor b5 b0) b2)
+        (xor (xor b6 b1) b3) (xor (xor b7 b2) b4) (xor (xor b0 b3) b5) (xor (xor b1 b4) b6))
+      (unaffine (number b0 b1 b2 b3 b4 b5 b6 b7))
+
+all-unaffine : all8 unaffine-right ≡ true
+unfolding test_bit
+all-unaffine = refl
+
+number-unaffine : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) →
+    number (not (xor (xor b2 b5) b7)) (xor (xor b3 b6) b0) (not (xor (xor b4 b7) b1)) (xor (xor b5 b0) b2)
+        (xor (xor b6 b1) b3) (xor (xor b7 b2) b4) (xor (xor b0 b3) b5) (xor (xor b1 b4) b6)
+      ≡ unaffine (number b0 b1 b2 b3 b4 b5 b6 b7)
+number-unaffine b0 b1 b2 b3 b4 b5 b6 b7 = grind only (of_all8 unaffine-right all-unaffine b0 b1 b2 b3 b4 b5 b6 b7)
+
+-- INVSBOX is the S-box between two of these maps, on every byte.
+inverted : (b : ℕ) → b < 256 → unaffine (sbox (unaffine b)) ≡ inv_sbox b
+unfolding all_below from_bits inv_sbox place power sbox sboxes test_bit times xtimes
+inverted = each_below 256 (λ b. unaffine (sbox (unaffine b))) inv_sbox refl
+
+unsubbed : (f : ℕ → ℕ) → ((i : ℕ) → f i < 256) →
+    map unaffine (sub_bytes (map unaffine (sixteen f))) ≡ inv_sub_bytes (sixteen f)
+unsubbed f small = same16 _ _ (λ i inside. inverted (f i) (small i))
+
+unaffined : (s : Planes) (q0 q1 q2 q3 q4 q5 q6 q7 : List ℕ) (r h : ℕ) → h < 2 →
+    ((p : ℕ) → p < 32 → bit q0 r p ≡ not (xor (xor (bit s.p2 r p) (bit s.p5 r p)) (bit s.p7 r p))) →
+    ((p : ℕ) → p < 32 → bit q1 r p ≡ xor (xor (bit s.p3 r p) (bit s.p6 r p)) (bit s.p0 r p)) →
+    ((p : ℕ) → p < 32 → bit q2 r p ≡ not (xor (xor (bit s.p4 r p) (bit s.p7 r p)) (bit s.p1 r p))) →
+    ((p : ℕ) → p < 32 → bit q3 r p ≡ xor (xor (bit s.p5 r p) (bit s.p0 r p)) (bit s.p2 r p)) →
+    ((p : ℕ) → p < 32 → bit q4 r p ≡ xor (xor (bit s.p6 r p) (bit s.p1 r p)) (bit s.p3 r p)) →
+    ((p : ℕ) → p < 32 → bit q5 r p ≡ xor (xor (bit s.p7 r p) (bit s.p2 r p)) (bit s.p4 r p)) →
+    ((p : ℕ) → p < 32 → bit q6 r p ≡ xor (xor (bit s.p0 r p) (bit s.p3 r p)) (bit s.p5 r p)) →
+    ((p : ℕ) → p < 32 → bit q7 r p ≡ xor (xor (bit s.p1 r p) (bit s.p4 r p)) (bit s.p6 r p)) →
+    (let u : Planes =
+      record { p0 = q0; p1 = q1; p2 = q2; p3 = q3; p4 = q4; p5 = q5; p6 = q6; p7 = q7 } in block u r h)
+      ≡ map unaffine (block s r h)
+unaffined s q0 q1 q2 q3 q4 q5 q6 q7 r h low e0 e1 e2 e3 e4 e5 e6 e7 =
+    same16 _ (λ i. unaffine (byte_at s r (16 * h + i))) (λ i inside.
+      let p : ℕ = 16 * h + i in
+      let in_x : p < 32 = omega in
+        (λ j. number (e0 p in_x j) (e1 p in_x j) (e2 p in_x j) (e3 p in_x j) (e4 p in_x j) (e5 p in_x j) (e6 p in_x j)
+          (e7 p in_x j))
+        ∙ number-unaffine _ _ _ _ _ _ _ _)
+
+pub inverse-unaffine-returns {𝓁} : inverse-unaffine-returns-goal {𝓁}
+inverse-unaffine-returns known r h below low =
+    let F : Planes = record {
+      p0 = known.fields_of-s.p0; p1 = known.fields_of-s.p1; p2 = known.fields_of-s.p2; p3 = known.fields_of-s.p3;
+      p4 = known.fields_of-s.p4; p5 = known.fields_of-s.p5; p6 = known.fields_of-s.p6; p7 = known.fields_of-s.p7;
+    } in
+      unaffined F _ _ _ _ _ _ _ _ r h low
+        (λ p in_x. known.not-q0.ensures.value r p below in_x
+          ∙ ap not (known.xor-v0.ensures.value r p ∙ ap (λ x. xor x (bit F.p7 r p)) (known.xor-u0.ensures.value r p)))
+        (λ p in_x. known.xor-q1.ensures.value r p ∙ ap (λ x. xor x (bit F.p0 r p)) (known.xor-u1.ensures.value r p))
+        (λ p in_x. known.not-q2.ensures.value r p below in_x
+          ∙ ap not (known.xor-v2.ensures.value r p ∙ ap (λ x. xor x (bit F.p1 r p)) (known.xor-u2.ensures.value r p)))
+        (λ p in_x. known.xor-q3.ensures.value r p ∙ ap (λ x. xor x (bit F.p2 r p)) (known.xor-u3.ensures.value r p))
+        (λ p in_x. known.xor-q4.ensures.value r p ∙ ap (λ x. xor x (bit F.p3 r p)) (known.xor-u4.ensures.value r p))
+        (λ p in_x. known.xor-q5.ensures.value r p ∙ ap (λ x. xor x (bit F.p4 r p)) (known.xor-u5.ensures.value r p))
+        (λ p in_x. known.xor-q6.ensures.value r p ∙ ap (λ x. xor x (bit F.p5 r p)) (known.xor-u6.ensures.value r p))
+        (λ p in_x. known.xor-q7.ensures.value r p ∙ ap (λ x. xor x (bit F.p6 r p)) (known.xor-u7.ensures.value r p))
+      ∙ ap (λ s. map unaffine (block s r h)) (sym known.fields_of-s.is)
+
+pub inverse-inv_sub_bytes-returns {𝓁} : inverse-inv_sub_bytes-returns-goal {𝓁}
+inverse-inv_sub_bytes-returns known r h below low =
+    known.unaffine-2.ensures.value r h below low
+    ∙ ap (map unaffine)
+        (known.sub_bytes.ensures.value r h below low
+        ∙ ap sub_bytes (known.unaffine.ensures.value r h below low))
+    ∙ unsubbed (λ i. byte_at known.args.s r (16 * h + i)) (λ i. byte-small known.args.s r (16 * h + i))
+
+-- ---- INVSHIFTROWS
+
+pub inverse-row_unshift-returns {𝓁} : inverse-row_unshift-returns-goal {𝓁}
+unfolding bit
+inverse-row_unshift-returns known r h below =
+    same_order
+      [ 0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3, 16, 29, 26, 23, 20, 17, 30, 27, 24, 21, 18, 31, 28, 25,
+        22, 19 ]
+      unshifted r (λ x. both _ refl refl) known.args.x known.ranges.x-length h below
+
+pub inverse-unshift_rows-returns {𝓁} : inverse-unshift_rows-returns-goal {𝓁}
+unfolding inv_shift_rows
+inverse-unshift_rows-returns known r h below =
+    (
+      λ j. from_lines (known.row_unshift.ensures.value r h below j) (known.row_unshift-2.ensures.value r h below j)
+        (known.row_unshift-3.ensures.value r h below j) (known.row_unshift-4.ensures.value r h below j)
+        (known.row_unshift-5.ensures.value r h below j) (known.row_unshift-6.ensures.value r h below j)
+        (known.row_unshift-7.ensures.value r h below j) (known.row_unshift-8.ensures.value r h below j))
+    ∙ ap (λ s. inv_shift_rows (block s r h)) (sym known.fields_of-s.is)
+
+-- ---- INVMIXCOLUMNS
+
+abbrev four : ℕ → ℕ
+four x = xtimes (xtimes x)
+
+four-small : (x : ℕ) → x < 2 ^ 8 → four x < 2 ^ 8
+four-small x p = xtimes-small (xtimes x) (xtimes-small x p)
+
+-- m • (x + 4 • (x + y)) = m • x + m • 4x + m • 4y
+spread : (m x y : ℕ) → x < 2 ^ 8 → y < 2 ^ 8 →
+    mul m (bit_xor x (four (bit_xor x y))) ≡ bit_xor (mul m x) (bit_xor (mul m (four x)) (mul m (four y)))
+spread m x y p q =
+    let fx : four x < 2 ^ 8 = four-small x p in
+    let fy : four y < 2 ^ 8 = four-small y q in
+    let split : four (bit_xor x y) ≡ bit_xor (four x) (four y) =
+      ap xtimes (xtimes-xor x y p q) ∙ xtimes-xor (xtimes x) (xtimes y) (xtimes-small x p) (xtimes-small y q) in
+      ap (λ z. mul m (bit_xor x z)) split
+      ∙ times-xor 8 m x (bit_xor (four x) (four y)) p (bit_xor-lt-two-pow 8 _ _ fx fy)
+      ∙ ap (bit_xor (mul m x)) (times-xor 8 m (four x) (four y) fx fy)
+
+regroup12 : (a1 a2 a3 b1 b2 b3 c1 c2 c3 d1 d2 d3 : ℕ) →
+    bit_xor
+        (bit_xor (bit_xor (bit_xor a1 (bit_xor a2 c3)) (bit_xor b1 (bit_xor b2 d3))) (bit_xor c1 (bit_xor c2 a3)))
+        (bit_xor d1 (bit_xor d2 b3))
+      ≡ bit_xor
+          (bit_xor (bit_xor (bit_xor a1 (bit_xor a2 a3)) (bit_xor b1 (bit_xor b2 b3))) (bit_xor c1 (bit_xor c2 c3)))
+          (bit_xor d1 (bit_xor d2 d3))
+regroup12 a1 a2 a3 b1 b2 b3 c1 c2 c3 d1 d2 d3 = simp sorted
+
+-- What byte x of a column gives to a row m0 m1 m2 m3, with n the entry of the byte two places on.
+abbrev part : (m n x : ℕ) → ℕ
+part m n x = bit_xor (mul m x) (bit_xor (mul m (four x)) (mul n (four x)))
+
+premixed : (m0 m1 m2 m3 : ℕ) (e0 e1 e2 e3 : ℕ → ℕ) →
+    all_below 256 (part m0 m2) e0 ≡ true → all_below 256 (part m1 m3) e1 ≡ true →
+    all_below 256 (part m2 m0) e2 ≡ true → all_below 256 (part m3 m1) e3 ≡ true →
+    (a b c d : ℕ) → a < 2 ^ 8 → b < 2 ^ 8 → c < 2 ^ 8 → d < 2 ^ 8 →
+    bit_xor
+        (bit_xor
+          (bit_xor (mul m0 (bit_xor a (four (bit_xor a c)))) (mul m1 (bit_xor b (four (bit_xor b d)))))
+          (mul m2 (bit_xor c (four (bit_xor c a)))))
+        (mul m3 (bit_xor d (four (bit_xor d b))))
+      ≡ bit_xor (bit_xor (bit_xor (e0 a) (e1 b)) (e2 c)) (e3 d)
+premixed m0 m1 m2 m3 e0 e1 e2 e3 h0 h1 h2 h3 a b c d p q r s =
+    ap₂ bit_xor (ap₂ bit_xor (ap₂ bit_xor (spread m0 a c p r) (spread m1 b d q s)) (spread m2 c a r p))
+      (spread m3 d b s q)
+    ∙ regroup12 _ _ _ _ _ _ _ _ _ _ _ _
+    ∙ ap₂ bit_xor
+        (ap₂ bit_xor
+          (ap₂ bit_xor (each_below 256 _ e0 h0 a p) (each_below 256 _ e1 h1 b q))
+          (each_below 256 _ e2 h2 c r))
+        (each_below 256 _ e3 h3 d s)
+
+abbrev m9 : ℕ → ℕ
+m9 x = mul 9 x
+
+abbrev m11 : ℕ → ℕ
+m11 x = mul 11 x
+
+abbrev m13 : ℕ → ℕ
+m13 x = mul 13 x
+
+abbrev m14 : ℕ → ℕ
+m14 x = mul 14 x
+
+abbrev Row : (m0 m1 m2 m3 n0 n1 n2 n3 : ℕ) → Type 0
+Row m0 m1 m2 m3 n0 n1 n2 n3 = (a b c d : ℕ) → a < 2 ^ 8 → b < 2 ^ 8 → c < 2 ^ 8 → d < 2 ^ 8 →
+    bit_xor
+        (bit_xor
+          (bit_xor (mul m0 (bit_xor a (four (bit_xor a c)))) (mul m1 (bit_xor b (four (bit_xor b d)))))
+          (mul m2 (bit_xor c (four (bit_xor c a)))))
+        (mul m3 (bit_xor d (four (bit_xor d b))))
+      ≡ bit_xor (bit_xor (bit_xor (mul n0 a) (mul n1 b)) (mul n2 c)) (mul n3 d)
+
+row0 : Row 2 3 1 1 14 11 13 9
+unfolding all_below times xtimes
+row0 = premixed 2 3 1 1 m14 m11 m13 m9 refl refl refl refl
+
+row1 : Row 1 2 3 1 9 14 11 13
+unfolding all_below times xtimes
+row1 = premixed 1 2 3 1 m9 m14 m11 m13 refl refl refl refl
+
+row2 : Row 1 1 2 3 13 9 14 11
+unfolding all_below times xtimes
+row2 = premixed 1 1 2 3 m13 m9 m14 m11 refl refl refl refl
+
+row3 : Row 3 1 1 2 11 13 9 14
+unfolding all_below times xtimes
+row3 = premixed 3 1 1 2 m11 m13 m9 m14 refl refl refl refl
+
+abbrev premix : List ℕ → List ℕ
+premix s = sum s (map xtimes (map xtimes (sum s (picked 0 turned2 s))))
+
+unmixing-is : (f : ℕ → ℕ) → ((i : ℕ) → f i < 256) → mix_columns (premix (sixteen f)) ≡ inv_mix_columns (sixteen f)
+unfolding mix_columns inv_mix_columns sum
+unmixing-is f small j =
+    [ row0 (f 0) (f 1) (f 2) (f 3) (small 0) (small 1) (small 2) (small 3) j,
+      row1 (f 0) (f 1) (f 2) (f 3) (small 0) (small 1) (small 2) (small 3) j,
+      row2 (f 0) (f 1) (f 2) (f 3) (small 0) (small 1) (small 2) (small 3) j,
+      row3 (f 0) (f 1) (f 2) (f 3) (small 0) (small 1) (small 2) (small 3) j,
+      row0 (f 4) (f 5) (f 6) (f 7) (small 4) (small 5) (small 6) (small 7) j,
+      row1 (f 4) (f 5) (f 6) (f 7) (small 4) (small 5) (small 6) (small 7) j,
+      row2 (f 4) (f 5) (f 6) (f 7) (small 4) (small 5) (small 6) (small 7) j,
+      row3 (f 4) (f 5) (f 6) (f 7) (small 4) (small 5) (small 6) (small 7) j,
+      row0 (f 8) (f 9) (f 10) (f 11) (small 8) (small 9) (small 10) (small 11) j,
+      row1 (f 8) (f 9) (f 10) (f 11) (small 8) (small 9) (small 10) (small 11) j,
+      row2 (f 8) (f 9) (f 10) (f 11) (small 8) (small 9) (small 10) (small 11) j,
+      row3 (f 8) (f 9) (f 10) (f 11) (small 8) (small 9) (small 10) (small 11) j,
+      row0 (f 12) (f 13) (f 14) (f 15) (small 12) (small 13) (small 14) (small 15) j,
+      row1 (f 12) (f 13) (f 14) (f 15) (small 12) (small 13) (small 14) (small 15) j,
+      row2 (f 12) (f 13) (f 14) (f 15) (small 12) (small 13) (small 14) (small 15) j,
+      row3 (f 12) (f 13) (f 14) (f 15) (small 12) (small 13) (small 14) (small 15) j ]
+
+pub inverse-unmix_columns-returns {𝓁} : inverse-unmix_columns-returns-goal {𝓁}
+inverse-unmix_columns-returns known r h below =
+    let s : List ℕ = block known.args.s r h in
+    let pairs : _ ≡ sum s (picked 0 turned2 s) =
+      known.add-pairs.ensures.value r h ∙ ap (sum s) (known.turn2.ensures.value r h below) in
+    let fours : _ ≡ map xtimes (map xtimes (sum s (picked 0 turned2 s))) =
+      known.double-fours.ensures.value r h ∙ ap (map xtimes) (known.double.ensures.value r h ∙ ap (map xtimes) pairs) in
+      known.mix_columns.ensures.value r h below
+      ∙ ap mix_columns (known.add.ensures.value r h ∙ ap (sum s) fours)
+      ∙ unmixing-is (λ i. byte_at known.args.s r (16 * h + i)) (λ i. byte-small known.args.s r (16 * h + i))
+
+-- ---- All rounds
+
+pub decrypt_vectors-loop-i-init {𝓁} : decrypt_vectors-loop-i-init-goal {𝓁}
+unfolding inv_rounds
+decrypt_vectors-loop-i-init known =
+    let nr : ℕ = known.args.key.now.rounds in
+    (omega, omega, λ k holds r h below low.
+      let inp : List ℕ = known.args.inp.now in
+        known.add_round_key-s.ensures.value r h
+        ∙ ap₂ sum
+            (known.turn.ensures.into r h below low
+            ∙ ap (λ v. half v h)
+                (loaded inp _ _ _ _ _ _ _ _ known.vector.ensures.value known.vector-2.ensures.value
+                  known.vector-3.ensures.value known.vector-4.ensures.value known.vector-5.ensures.value
+                  known.vector-6.ensures.value known.vector-7.ensures.value known.vector-8.ensures.value r below))
+            (ap (λ s. block s r h) (sym (read known.args.key.now.keys nr _ none known.element-key-keys.is))
+            ∙ holds.planes_of nr r h omega below low))
+
+pub decrypt_vectors-loop-i-preserved {𝓁} : decrypt_vectors-loop-i-preserved-goal {𝓁}
+unfolding inv_rounds
+decrypt_vectors-loop-i-preserved known =
+    let i : ℕ = known.loop-i.i in
+    let old : _ × _ × _ = known.loop-i.invariant in
+    let nr : ℕ = known.args.key.now.rounds in
+    let now : nr - i ≡ nr - suc (i - 1) = omega old.0 in
+    let next : suc (i - 1) ≡ known.i.result - 1 = omega (old.0, known.i.is) in
+      (omega known.i.is, omega (known.i.is, known.loop-i-test.is, old.0), λ k holds r h below low.
+        let input : List ℕ = half (take 32 (drop (32 * r) known.args.inp.now)) h in
+          known.unmix_columns-s.ensures.value r h low
+          ∙ ap inv_mix_columns
+              (known.add_round_key.ensures.value r h
+              ∙ ap₂ sum
+                  (known.inv_sub_bytes.ensures.value r h below low
+                  ∙ ap inv_sub_bytes
+                      (known.unshift_rows.ensures.value r h low
+                      ∙ ap inv_shift_rows (old.2 k holds r h below low)))
+                  (ap (λ s. block s r h) (sym (read known.args.key.now.keys (nr - i) _ none known.element-key-keys-2.is))
+                  ∙ holds.planes_of (nr - i) r h omega below low
+                  ∙ ap (round_key (schedule k)) now))
+          ∙ ap (λ n. inv_rounds nr (schedule k) n input) next)
+
+pub decrypt_vectors-returns {𝓁} : decrypt_vectors-returns-goal {𝓁}
+unfolding inv_cipher
+decrypt_vectors-returns known k holds r h below low =
+    let i : ℕ = known.loop-i.i in
+    let old : _ × _ × _ = known.loop-i.invariant in
+    let nr : ℕ = known.args.key.now.rounds in
+    let input : List ℕ = half (take 32 (drop (32 * r) known.args.inp.now)) h in
+    let last : i - 1 ≡ nr - 1 = omega (old.0, old.1, known.loop-i-test.is) in
+      ap (λ s. half (plane s r) h) (sym known.fields_of-t.is)
+      ∙ known.turn-t.ensures.back r h below low
+      ∙ known.add_round_key-2.ensures.value r h
+      ∙ ap₂ sum
+          (known.inv_sub_bytes-2.ensures.value r h below low
+          ∙ ap inv_sub_bytes
+              (known.unshift_rows-2.ensures.value r h low
+              ∙ ap inv_shift_rows (old.2 k holds r h below low ∙ ap (λ n. inv_rounds nr (schedule k) n input) last)))
+          (ap (λ s. block s r h) (sym (read known.args.key.now.keys 0 _ none known.element-key-keys-2.is))
+          ∙ holds.planes_of 0 r h omega below low)
+      ∙ ap (λ n. inv_cipher n (schedule k) input) holds.number_of
+
+pub AES_decrypt16-returns {𝓁} : AES_decrypt16-returns-goal {𝓁}
+AES_decrypt16-returns known k holds =
+    by-halves (λ j. block_of known.joined.result j ≡ decrypt k (block_of known.args.inp.now j)) (λ r h below low.
+      block-half known.joined.result r h known.joined.range-length below low
+      ∙ ap (λ x. half x h) (known.joined.ensures.value r below)
+      ∙ known.decrypt_vectors.ensures.value k holds r h below low
+      ∙ ap (decrypt k) (sym (block-half known.args.inp.now r h known.ranges.inp-length below low)))

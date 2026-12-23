@@ -18,7 +18,10 @@ These were changed here:
 - `aes_core/proofs/Inverse.antt` moved to `aes_core/specs/Lemmas/Inverse.antt`, so that other packages may cite the
   theorem that `decrypt` undoes `encrypt`. Added to it: that the key schedule gives round keys of 16 bytes for every
   key of 16, 24 or 32 bytes, the theorem `decrypt-encrypt` for every such key, and `encrypt-block`, that encrypting a
-  block gives a block.
+  block gives a block. Some of its lemmas were made `pub`, for `aes_sixteen`.
+- `aes_sixteen` decrypts as well: `AES_decrypt16`, with `aes_sixteen/src/inverse.rt` and
+  `aes_sixteen/proofs/Decrypt.antt`, is new here. It reuses the S-box and MIXCOLUMNS, and takes `add`, `double` and
+  `turn2` of `steps.rt`, which were made `pub(crate)`.
 
 `aes_sixteen` keeps 16 blocks bit by bit in vectors, after Emilia Käsper and Peter Schwabe, "Faster and Timing-Attack
 Resistant AES-GCM", 2009, and has the S-box of 115 gates of Joan Boyar and René Peralta, "[A new combinational logic

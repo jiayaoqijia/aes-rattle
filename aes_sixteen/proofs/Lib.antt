@@ -10,6 +10,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Bits
 pub mod Blocks
 pub mod Circuit
+pub mod Decrypt
 
 from Prim.Native.Nat use bit_and, bit_xor, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.aes_core.specs.Fips use

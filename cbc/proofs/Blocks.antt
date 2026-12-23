@@ -6,13 +6,15 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Blocks ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.aes_core.specs use decrypt, encrypt
 from Rattle.aes_core.specs.Fips use sum
-from Rattle.cbc.crate.needs use chain_in_place-blocks-preserved-goal, unchain_in_place-blocks-preserved-goal
+from Rattle.cbc.crate.needs use
+    chain_in_place-blocks-preserved-goal, unchain_in_place-blocks-preserved-goal, unchain_in_place-group-init-goal,
+    unchain_in_place-group-preserved-goal
 from Rattle.cbc.crate.proofs.Chain use chain-snoc, splice, unchain-snoc
 from Rattle.cbc.specs.Mode use chain, chained, unchain, unchained
-from native.List use drop, length, length-append, length-drop, take
+from native.List use drop, drop-drop, drop-take, drop_left, length, length-append, length-drop, take, take-take
 from std.List use List, ◌++◌
 from std.Path use ap, ap₂, sym, ◌∙◌, ◌≡◌
 
@@ -58,29 +60,102 @@ unchain_in_place-blocks-preserved generics known =
     let iv0 : List ℕ = known.args.iv.old in
     let b : ℕ = known.blocks.b in
     let C : List ℕ = unchain D iv0 b Y in
-    let B : List ℕ = known.borrow-as_mut_slice.new in
-    let lengthB : length B ≡ 16 = ap length (known.as_mut_slice.ensures.after ∙ known.end-value) ∙ known.borrow.length
-      ∙ ap length known.as_mut_slice.ensures.before ∙ known.ranges-returned-block.block-length in
+    let B : List ℕ = known.borrow-as_mut_slice-2.new in
+    let lengthB : length B ≡ 16 = ap length (known.as_mut_slice-2.ensures.after ∙ known.end-value) ∙ known.borrow.length
+      ∙ ap length known.as_mut_slice-2.ensures.before ∙ known.ranges-returned-block.block-length in
     let l3 : length known.blocks.buf ≡ length (C ++ drop (16 * b) Y) = ap length inv.3 in
     let lengthC : length C ≡ 16 * b =
       omega (l3, length-append C (drop (16 * b) Y), length-drop (16 * b) Y, inv.2, inv.1, inv.0, known.blocks-test.is) in
     let fits : 16 * b + 16 ≤ length Y = omega (inv.1, known.blocks-test.is) in
     let sp = splice C Y B b lengthC lengthB fits in
-    let sealed : known.copy_chunk_at-sealed.result ≡ take 16 (drop (16 * b) Y) =
-      known.copy_chunk_at-sealed.ensures.value ∙ ap (λ l. take 16 (drop (16 * b) l)) inv.3 ∙ sp.0 in
+    let sealed : known.copy_chunk_at-sealed-2.result ≡ take 16 (drop (16 * b) Y) =
+      known.copy_chunk_at-sealed-2.ensures.value ∙ ap (λ l. take 16 (drop (16 * b) l)) inv.3 ∙ sp.0 in
     let opened : B ≡ sum (D (take 16 (drop (16 * b) Y))) (unchained iv0 b Y) =
-      known.as_mut_slice.ensures.after ∙ known.end-value ∙ known.add.ensures.value
+      known.as_mut_slice-2.ensures.after ∙ known.end-value ∙ known.add-2.ensures.value
         ∙ ap₂ (λ t s. sum t s)
-            (known.as_mut_slice.ensures.before ∙ known.decrypt_block.ensures.value ∙ ap D sealed)
-            (known.as_slice.ensures.value ∙ inv.4) in
+            (known.as_mut_slice-2.ensures.before ∙ known.decrypt_block.ensures.value ∙ ap D sealed)
+            (known.as_slice-4.ensures.value ∙ inv.4) in
     let snoc = unchain-snoc D iv0 b Y in
     let next : suc b ≡ known.b.result = omega known.b.is in
-    let written : known.borrow-chunk_at_mut.new ≡ (C ++ B) ++ drop (16 * suc b) Y =
-      known.chunk_at_mut.ensures.after (ap length known.end-value-2 ∙ lengthB)
+    let written : known.borrow-chunk_at_mut-2.new ≡ (C ++ B) ++ drop (16 * suc b) Y =
+      known.chunk_at_mut-2.ensures.after (ap length known.end-value-2 ∙ lengthB)
         ∙ ap (λ r. take (16 * b) known.blocks.buf ++ r ++ drop (16 * b + 16) known.blocks.buf) known.end-value-2
         ∙ ap (λ l. take (16 * b) l ++ B ++ drop (16 * b + 16) l) inv.3
         ∙ sp.1 in
-      ( omega (next, known.blocks-test.is), inv.1, known.borrow-chunk_at_mut.length ∙ inv.2
+      ( omega (next, known.blocks-test.is), inv.1, known.borrow-chunk_at_mut-2.length ∙ inv.2
       , written ∙ ap (λ c. (C ++ c) ++ drop (16 * suc b) Y) opened ∙ ap (λ c. c ++ drop (16 * suc b) Y) (sym snoc.0)
           ∙ ap (λ m. unchain D iv0 m Y ++ drop (16 * m) Y) next
       , sealed ∙ sym snoc.1 ∙ ap (λ m. unchained iv0 m Y) next )
+
+-- ---- 16 blocks at once, then chained one by one
+
+-- Block q of 256 bytes from Z is block q of Z.
+within : (Z : List ℕ) (k : ℕ) → k + 16 ≤ 256 → take 16 (drop k (take 256 Z)) ≡ take 16 (drop k Z)
+within Z k fits =
+    let least : min 16 (256 - k) ≡ 16 = omega fits in
+      ap (take 16) (drop-take k 256 Z) ∙ take-take 16 (256 - k) (drop k Z) ∙ ap (λ m. take m (drop k Z)) least
+
+pub unchain_in_place-group-init {𝓁} : unchain_in_place-group-init-goal {𝓁}
+unchain_in_place-group-init generics known =
+    let inv = known.groups.invariant in
+    let D : List ℕ → List ℕ = decrypt (generics.C-BlockDecrypt.key known.args.cipher.now) in
+    let Y : List ℕ = known.args.buf.old in
+    let iv0 : List ℕ = known.args.iv.old in
+    let b : ℕ = known.groups.b in
+    let C : List ℕ = unchain D iv0 b Y in
+    let R : List ℕ = drop (16 * b) Y in
+    let l3 : length known.groups.buf ≡ length (C ++ R) = ap length inv.3 in
+    let lengthC : length C ≡ 16 * b =
+      omega (l3, length-append C R, length-drop (16 * b) Y, inv.2, inv.1, inv.0, known.groups-test.is) in
+    let rest : drop (16 * b) known.groups.buf ≡ R =
+      ap (drop (16 * b)) inv.3 ∙ ap (λ m. drop m (C ++ R)) (sym lengthC) ∙ drop_left C R in
+    let zero : b ≡ b + 0 = omega in
+      ( omega, omega (known.groups-test.is, inv.0), inv.1, inv.2
+      , inv.3 ∙ ap (λ m. unchain D iv0 m Y ++ drop (16 * m) Y) zero
+      , inv.4 ∙ ap (λ m. unchained iv0 m Y) zero
+      , λ q lt.
+          let at : 16 * b + 16 * q ≡ 16 * (b + q) = omega in
+          let fits : 16 * q + 16 ≤ 256 = omega lt in
+            ap (λ l. take 16 (drop (16 * q) l)) (known.copy_chunk_at-sealed.ensures.value ∙ ap (take 256) rest)
+              ∙ within R (16 * q) fits ∙ ap (take 16) (drop-drop (16 * q) (16 * b) Y)
+              ∙ ap (λ m. take 16 (drop m Y)) at
+      , λ q lt. known.decrypt_sixteen-plain.ensures.value q lt )
+
+pub unchain_in_place-group-preserved {𝓁} : unchain_in_place-group-preserved-goal {𝓁}
+unchain_in_place-group-preserved generics known =
+    let inv = known.group.invariant in
+    let D : List ℕ → List ℕ = decrypt (generics.C-BlockDecrypt.key known.args.cipher.now) in
+    let Y : List ℕ = known.args.buf.old in
+    let iv0 : List ℕ = known.args.iv.old in
+    let j : ℕ = known.group.j in
+    let c : ℕ = known.groups.b + j in
+    let test : j < 16 = known.group-test.is in
+    let C : List ℕ = unchain D iv0 c Y in
+    let B : List ℕ = known.borrow-as_mut_slice.new in
+    let lengthB : length B ≡ 16 = known.ranges-returned-block.block-length in
+    let l3 : length known.group.buf ≡ length (C ++ drop (16 * c) Y) = ap length inv.4 in
+    let lengthC : length C ≡ 16 * c =
+      omega (l3, length-append C (drop (16 * c) Y), length-drop (16 * c) Y, inv.3, inv.2, inv.1, inv.0, test) in
+    let fits : 16 * c + 16 ≤ length Y = omega (inv.1, inv.2, test) in
+    let sp = splice C Y B c lengthC lengthB fits in
+    let opened : B ≡ sum (D (take 16 (drop (16 * c) Y))) (unchained iv0 c Y) =
+      known.as_mut_slice.ensures.after ∙ known.end-value ∙ known.add.ensures.value
+        ∙ ap₂ (λ t s. sum t s)
+            (known.as_mut_slice.ensures.before ∙ known.copy_chunk_at-block.ensures.value
+              ∙ ap (λ l. take 16 (drop (16 * j) l)) known.as_slice.ensures.value ∙ inv.7 j test ∙ ap D (inv.6 j test))
+            (known.as_slice-2.ensures.value ∙ inv.5) in
+    let sealed : known.copy_chunk_at-iv.result ≡ take 16 (drop (16 * c) Y) =
+      known.copy_chunk_at-iv.ensures.value ∙ ap (λ l. take 16 (drop (16 * j) l)) known.as_slice-3.ensures.value
+        ∙ inv.6 j test in
+    let snoc = unchain-snoc D iv0 c Y in
+    let next : suc c ≡ known.groups.b + known.j.result = omega known.j.is in
+    let written : known.borrow-chunk_at_mut.new ≡ (C ++ B) ++ drop (16 * suc c) Y =
+      known.chunk_at_mut.ensures.after (ap length known.end-value-2 ∙ lengthB)
+        ∙ ap (λ r. take (16 * c) known.group.buf ++ r ++ drop (16 * c + 16) known.group.buf) known.end-value-2
+        ∙ ap (λ l. take (16 * c) l ++ B ++ drop (16 * c + 16) l) inv.4
+        ∙ sp.1 in
+      ( omega (known.j.is, test), inv.1, inv.2, known.borrow-chunk_at_mut.length ∙ inv.3
+      , written ∙ ap (λ x. (C ++ x) ++ drop (16 * suc c) Y) opened ∙ ap (λ x. x ++ drop (16 * suc c) Y) (sym snoc.0)
+          ∙ ap (λ m. unchain D iv0 m Y ++ drop (16 * m) Y) next
+      , sealed ∙ sym snoc.1 ∙ ap (λ m. unchained iv0 m Y) next
+      , inv.6, inv.7 )

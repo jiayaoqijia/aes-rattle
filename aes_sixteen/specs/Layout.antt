@@ -98,6 +98,25 @@ turned1 = [ 1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12 ]
 abbrev pub turned2 : List ℕ
 turned2 = [ 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13 ]
 
+-- Where the bytes of a block come from in INVSHIFTROWS
+
+abbrev pub unshifted : List ℕ
+unshifted = [ 0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3 ]
+
+-- The inverse of the affine map of SBOX, with its constant 0x05: bit i is the sum of bits i + 2, i + 5 and i + 7,
+-- each modulo 8. INVSBOX is this map after SBOX after this map, as a proof checks on all 256 bytes.
+
+abbrev pub unaffine : ℕ → ℕ
+unaffine x =
+    number (not (xor (xor (test_bit x 2) (test_bit x 5)) (test_bit x 7)))
+      (xor (xor (test_bit x 3) (test_bit x 6)) (test_bit x 0))
+      (not (xor (xor (test_bit x 4) (test_bit x 7)) (test_bit x 1)))
+      (xor (xor (test_bit x 5) (test_bit x 0)) (test_bit x 2))
+      (xor (xor (test_bit x 6) (test_bit x 1)) (test_bit x 3))
+      (xor (xor (test_bit x 7) (test_bit x 2)) (test_bit x 4))
+      (xor (xor (test_bit x 0) (test_bit x 3)) (test_bit x 5))
+      (xor (xor (test_bit x 1) (test_bit x 4)) (test_bit x 6))
+
 -- The bits of two bytes after a swap
 
 abbrev nth : List Bool → ℕ → Bool

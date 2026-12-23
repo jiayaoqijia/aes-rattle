@@ -10,7 +10,8 @@ AES as in FIPS 197, one block or many, in the types `Aes128`, `Aes192`, `Aes256`
 `Aes128Dec` and so on. Counter mode in six flavors, `Ctr32BE` to `Ctr128LE`, and CBC with PKCS #7 padding. The
 contracts are proved, so your own proofs can build on them. Constant time is **not** proved: the source has no branch,
 early end or address that depends on a key or the data, but nothing checks the machine code. There is no AES-NI, so it
-is several times slower than the Rust crate on a processor that has it.
+is 5 to 8 times slower than the Rust crate on a processor that has it for CTR, CBC decryption and many blocks, and
+about 25 times slower for one block and CBC encryption.
 
 ## Choose the mode
 

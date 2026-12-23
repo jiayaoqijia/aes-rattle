@@ -28,6 +28,25 @@ chain_in_place g = record {
 
 abbrev pub unchain_in_place {𝓁} : (g : _) → unchain_in_place-given {𝓁, _} g
 unchain_in_place g = record {
+  groups = λ now.
+    (now.b ≤ now.n) × (16 * now.n ≤ length now.args.buf.old) × (length now.buf.old ≡ length now.args.buf.old)
+    × (now.buf.old
+        ≡ unchain (decrypt (g.C-BlockDecrypt.key now.cipher.now)) now.args.iv.old now.b now.args.buf.old
+            ++ drop (16 * now.b) now.args.buf.old)
+    × (now.iv.old ≡ unchained now.args.iv.old now.b now.args.buf.old);
+  groups-measure = λ now. now.n - now.b;
+  group = λ now.
+    (now.j ≤ 16) × (now.b + 16 ≤ now.n) × (16 * now.n ≤ length now.args.buf.old)
+    × (length now.buf.old ≡ length now.args.buf.old)
+    × (now.buf.old
+        ≡ unchain (decrypt (g.C-BlockDecrypt.key now.cipher.now)) now.args.iv.old (now.b + now.j) now.args.buf.old
+            ++ drop (16 * (now.b + now.j)) now.args.buf.old)
+    × (now.iv.old ≡ unchained now.args.iv.old (now.b + now.j) now.args.buf.old)
+    × ((q : ℕ) → q < 16 → take 16 (drop (16 * q) now.sealed) ≡ take 16 (drop (16 * (now.b + q)) now.args.buf.old))
+    × ((q : ℕ) → q < 16 →
+        take 16 (drop (16 * q) now.plain)
+          ≡ decrypt (g.C-BlockDecrypt.key now.cipher.now) (take 16 (drop (16 * q) now.sealed)));
+  group-measure = λ now. 16 - now.j;
   blocks = λ now.
     (now.b ≤ now.n) × (16 * now.n ≤ length now.args.buf.old) × (length now.buf.old ≡ length now.args.buf.old)
     × (now.buf.old

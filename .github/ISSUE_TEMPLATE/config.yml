@@ -7,5 +7,5 @@ contact_links:
     url: https://github.com/RustCrypto/block-ciphers/issues
     about: This project has no part in the Rust crates, and can't fix their bugs.
   - name: Report a bug in the Rust crates ctr or cbc
-    url: https://github.com/RustCrypto/block-modes/issues
+    url: https://github.com/RustCrypto/block-ciphers/issues
     about: This project has no part in the Rust crates, and can't fix their bugs.

@@ -8,10 +8,13 @@ mod Group ⦃this_target : ThisTarget⦄ where
 
 from Rattle.aes.crate.needs use
     keys-impl-Keys-encrypt_block-returns-goal, keys-impl-Keys-encrypt_blocks-groups-preserved-goal, keys-impl-Keys-encrypt_group-pack-preserved-goal,
-    keys-impl-Keys-encrypt_group-unpack-preserved-goal
+    keys-impl-Keys-encrypt_group-unpack-preserved-goal, keys-impl-Keys-decrypt_block-returns-goal,
+    keys-impl-Keys-decrypt_blocks-groups-preserved-goal, keys-impl-Keys-decrypt_group-pack-preserved-goal,
+    keys-impl-Keys-decrypt_group-unpack-preserved-goal, keys-impl-Keys-decrypt_block-returns-clause-undoes-goal
 from Rattle.aes.crate.proofs.Blocks use mapped-step
-from Rattle.aes_core.specs use encrypt
-from Prim.Native.Nat use min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.aes_core.specs use decrypt, encrypt
+from Rattle.aes_core.specs.Lemmas.Inverse use Key, decrypt-encrypt, each-small, small-bytes, take-small
+from Prim.Native.Nat use min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from native.List use
     replicate, drop, drop-append_of_le, drop-drop, drop-take, drop_left, get_elem?, length, length-append, length-drop, length-map,
     length-take, length-take_of_le, set, take, take-add, take-append_of_le, take-take, take_left
@@ -145,3 +148,134 @@ keys-impl-Keys-encrypt_block-returns known =
         ∙ ap (λ s. take 16 (drop 0 s)) known.as_slice.ensures.value
         ∙ known.AES_encrypt16-ks.ensures.value K known.invariant_of-self.planed 0 omega
         ∙ ap (encrypt K) packed ∙ sym (ap (λ k. encrypt k X) known.fields_of-self.is)
+
+-- ---- The same for decryption
+
+pub keys-impl-Keys-decrypt_group-pack-preserved {𝓁} : keys-impl-Keys-decrypt_group-pack-preserved-goal {𝓁}
+keys-impl-Keys-decrypt_group-pack-preserved known =
+    let inv = known.pack.invariant in
+    let C : List ℕ = known.pack.packed in
+    let k : ℕ = known.pack.k in
+    let X : List ℕ = known.element-group.value in
+    let lengthX : length X ≡ 16 = known.ranges-group.value-length in
+    let S : List ℕ = take (16 * k) C ++ X ++ drop (16 * k + 16) C in
+    let spliced : known.borrow-as_mut_slice.new ≡ S =
+      known.as_mut_slice.ensures.after ∙ known.end-value-2
+        ∙ known.chunk_at_mut.ensures.after (ap length known.end-value ∙ lengthX)
+        ∙ ap₂ (λ s r. take (16 * k) s ++ r ++ drop (16 * k + 16) s) known.as_mut_slice.ensures.before known.end-value in
+    let fits : 16 * k ≤ length C = omega (inv.1, known.pack-test.is) in
+      ( omega (known.k.is, known.pack-test.is)
+      , ap length spliced
+          ∙ omega (length-append (take (16 * k) C ++ X) (drop (16 * k + 16) C), length-append (take (16 * k) C) X,
+              length-take (16 * k) C, length-drop (16 * k + 16) C, lengthX, inv.1, known.pack-test.is)
+      , λ q below.
+          let cases : (q < k) ⊎ (q ≡ k) = omega (below, known.k.is) in
+            elim cases [
+              | inl before ↦
+                  inv.2 q before
+                    ∙ ap some (sym (ap (λ c. take 16 (drop (16 * q) c)) spliced ∙ chunk-below C X k q fits lengthX before))
+              | inr here ↦
+                  ap (get_elem? known.args.group.old) here ∙ known.element-group.is
+                    ∙ ap some
+                        (sym (ap (λ c. take 16 (drop (16 * q) c)) spliced
+                          ∙ ap (λ m. take 16 (drop (16 * m) S)) here ∙ chunk-at C X k fits lengthX))
+            ] )
+
+pub keys-impl-Keys-decrypt_group-unpack-preserved {𝓁} : keys-impl-Keys-decrypt_group-unpack-preserved-goal {𝓁}
+keys-impl-Keys-decrypt_group-unpack-preserved known =
+    let inv = known.unpack.invariant in
+    let K : List ℕ = take known.fields_of-self.len known.fields_of-self.secret in
+    let G : List (List ℕ) = known.args.group.old in
+    let k : ℕ = known.unpack.k in
+    let P : List ℕ = known.pack.packed in
+    let w : List ℕ = take 16 (drop (16 * k) P) in
+    let lt : k < 16 = known.unpack-test.is in
+    let v-is : known.copy_chunk_at-group.result ≡ decrypt K w =
+      known.copy_chunk_at-group.ensures.value ∙ ap (λ s. take 16 (drop (16 * k) s)) known.as_slice.ensures.value
+        ∙ inv.3 k lt in
+    let next : known.k.result ≡ suc k = known.k.is ∙ omega in
+      ( omega (known.k.is, lt), inv.1, inv.2, inv.3
+      , ap (λ o. set known.unpack.group k o) v-is ∙ ap (λ l. set l k (decrypt K w)) inv.4
+          ∙ mapped-step (decrypt K) G G k w (inv.2 k lt) (omega (inv.1, lt))
+          ∙ ap (λ m. map (decrypt K) (take m G) ++ drop m G) (sym next) )
+
+pub keys-impl-Keys-decrypt_blocks-groups-preserved {𝓁} : keys-impl-Keys-decrypt_blocks-groups-preserved-goal {𝓁}
+keys-impl-Keys-decrypt_blocks-groups-preserved known =
+    let inv = known.groups.invariant in
+    let E : List ℕ → List ℕ = decrypt known.args.self.now in
+    let X : List (List ℕ) = known.args.blocks.old in
+    let i : ℕ = known.groups.i in
+    let b : List (List ℕ) = known.groups.blocks in
+    let P : List (List ℕ) = map E (take i X) in
+    let Q : List (List ℕ) = drop i X in
+    let lengthP : length P ≡ i = length-map (take i X) E ∙ length-take_of_le i X (omega (inv.0, inv.1)) in
+    let G = known.chunk_at_mut.result in
+    let newG : G.new ≡ map E G.old = known.decrypt_group.ensures.value in
+    let lengthG : length G.new ≡ 16 = ap length newG ∙ length-map G.old E ∙ known.chunk_at_mut.range-length in
+    let front : take i b ≡ P = ap (take i) inv.2 ∙ ap (λ m. take m (P ++ Q)) (sym lengthP) ∙ take_left P Q in
+    let mid : G.old ≡ take 16 Q =
+      known.chunk_at_mut.ensures.before ∙ ap (λ l. take 16 (drop i l)) inv.2
+        ∙ ap (λ m. take 16 (drop m (P ++ Q))) (sym lengthP) ∙ ap (take 16) (drop_left P Q) in
+    let back : drop (i + 16) b ≡ drop (i + 16) X =
+      sym (drop-drop 16 i b) ∙ ap (λ l. drop 16 (drop i l)) inv.2 ∙ ap (λ m. drop 16 (drop m (P ++ Q))) (sym lengthP)
+        ∙ ap (drop 16) (drop_left P Q) ∙ drop-drop 16 i X in
+    let joined : map E (take (i + 16) X) ≡ P ++ map E (take 16 Q) =
+      ap (map E) (take-add i 16 X) ∙ map-append E (take i X) (take 16 Q) in
+      ( inv.0, omega (inv.0, inv.1, known.groups-test.is, known.i.is)
+      , known.chunk_at_mut.ensures.after lengthG
+          ∙ ap₂ (λ f r. f ++ G.new ++ r) front back
+          ∙ ap (λ g. P ++ g ++ drop (i + 16) X) (newG ∙ ap (map E) mid)
+          ∙ sym (ap (λ t. t ++ drop (i + 16) X) joined)
+          ∙ ap (λ m. map E (take m X) ++ drop m X) (sym known.i.is) )
+
+-- One block, in place 0 of 16.
+pub keys-impl-Keys-decrypt_block-returns {𝓁} : keys-impl-Keys-decrypt_block-returns-goal {𝓁}
+keys-impl-Keys-decrypt_block-returns known =
+    let K : List ℕ = take known.fields_of-self.len known.fields_of-self.secret in
+    let P : List ℕ = replicate 256 0 in
+    let X : List ℕ = known.args.block.old in
+    let lengthX : length X ≡ 16 = known.ranges.block-length in
+    let spliced : known.borrow-as_mut_slice.new ≡ take 0 P ++ X ++ drop (0 + 16) P =
+      known.as_mut_slice.ensures.after ∙ known.end-value-2
+        ∙ known.chunk_at_mut.ensures.after (ap length known.end-value ∙ lengthX)
+        ∙ ap₂ (λ s r. take 0 s ++ r ++ drop (0 + 16) s) known.as_mut_slice.ensures.before known.end-value in
+    let packed : take 16 (drop 0 known.borrow-as_mut_slice.new) ≡ X =
+      ap (λ c. take 16 (drop 0 c)) spliced ∙ chunk-at P X 0 omega lengthX in
+      known.end-block ∙ known.copy_chunk_at-block.ensures.value
+        ∙ ap (λ s. take 16 (drop 0 s)) known.as_slice.ensures.value
+        ∙ known.AES_decrypt16-ks.ensures.value K known.invariant_of-self.planed 0 omega
+        ∙ ap (decrypt K) packed ∙ sym (ap (λ k. decrypt k X) known.fields_of-self.is)
+
+-- A key of the type is one of AES.
+keyed : (secret : List ℕ) (len : ℕ) → length secret ≡ 32 → (len ≡ 16) ⊎ (len ≡ 24) ⊎ (len ≡ 32) →
+    ((i x : ℕ) → get_elem? secret i ≡ some x → x < 2 ^ 8) → Key (take len secret)
+keyed secret len long sized items =
+    let fits : len ≤ length secret = elim sized [ inl a ↦ omega (a, long) | inr b ↦ elim b [ inl c ↦ omega (c, long) | inr d ↦ omega (d, long) ] ] in
+    let lengthK : length (take len secret) ≡ len = length-take_of_le len secret fits in
+      ( elim sized [
+          | inl a ↦ inl (lengthK ∙ a)
+          | inr b ↦ elim b [ inl c ↦ inr (inl (lengthK ∙ c)) | inr d ↦ inr (inr (lengthK ∙ d)) ]
+        ]
+      , small-bytes (take len secret) (take-small len secret (each-small secret items)) )
+
+-- Decryption gives back what was encrypted.
+pub keys-impl-Keys-decrypt_block-returns-clause-undoes {𝓁} : keys-impl-Keys-decrypt_block-returns-clause-undoes-goal {𝓁}
+keys-impl-Keys-decrypt_block-returns-clause-undoes known p block encrypted =
+    let K : List ℕ = take known.fields_of-self.len known.fields_of-self.secret in
+    let P : List ℕ = replicate 256 0 in
+    let X : List ℕ = known.args.block.old in
+    let lengthX : length X ≡ 16 = known.ranges.block-length in
+    let spliced : known.borrow-as_mut_slice.new ≡ take 0 P ++ X ++ drop (0 + 16) P =
+      known.as_mut_slice.ensures.after ∙ known.end-value-2
+        ∙ known.chunk_at_mut.ensures.after (ap length known.end-value ∙ lengthX)
+        ∙ ap₂ (λ s r. take 0 s ++ r ++ drop (0 + 16) s) known.as_mut_slice.ensures.before known.end-value in
+    let packed : take 16 (drop 0 known.borrow-as_mut_slice.new) ≡ X =
+      ap (λ c. take 16 (drop 0 c)) spliced ∙ chunk-at P X 0 omega lengthX in
+    let key : Key K =
+      keyed known.fields_of-self.secret known.fields_of-self.len known.ranges-fields_of-self.self-secret-length
+        known.invariant_of-self.sized known.ranges-fields_of-self.self-secret-items in
+      known.end-block ∙ known.copy_chunk_at-block.ensures.value
+        ∙ ap (λ s. take 16 (drop 0 s)) known.as_slice.ensures.value
+        ∙ known.AES_decrypt16-ks.ensures.value K known.invariant_of-self.planed 0 omega
+        ∙ ap (decrypt K) (packed ∙ encrypted ∙ ap (λ k. encrypt k p) known.fields_of-self.is)
+        ∙ decrypt-encrypt K p key block

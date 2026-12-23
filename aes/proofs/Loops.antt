@@ -8,7 +8,6 @@ mod Loops ⦃this_target : ThisTarget⦄ where
 
 from Rattle.aes.crate.needs use
     keys-impl-Keys-decrypt_blocks-blocks-preserved-goal, keys-impl-Keys-decrypt_blocks-returns-goal,
-    keys-impl-Keys-decrypt_blocks_b2b-blocks-preserved-goal, keys-impl-Keys-decrypt_blocks_b2b-returns-goal,
     keys-impl-Keys-encrypt_blocks-blocks-preserved-goal, keys-impl-Keys-encrypt_blocks-returns-goal
 from Rattle.aes.crate.proofs.Blocks use mapped-all, mapped-at, mapped-step, pick-true
 from Rattle.aes_core.specs use decrypt, encrypt
@@ -49,7 +48,7 @@ keys-impl-Keys-encrypt_blocks-returns known =
 pub keys-impl-Keys-decrypt_blocks-blocks-preserved {𝓁} : keys-impl-Keys-decrypt_blocks-blocks-preserved-goal {𝓁}
 keys-impl-Keys-decrypt_blocks-blocks-preserved known =
     let inv = known.blocks.invariant in
-    let K : List ℕ = take known.fields_of-self.len known.fields_of-self.secret in
+    let K : List ℕ = known.args.self.now in
     let init : List (List ℕ) = known.args.blocks.old in
     let i : ℕ = known.blocks.i in
     let v : List ℕ = known.element-blocks.value in
@@ -57,7 +56,7 @@ keys-impl-Keys-decrypt_blocks-blocks-preserved known =
     let read : get_elem? (map (decrypt K) (take i init) ++ drop i init) i ≡ some v =
       subst (λ l. get_elem? l i ≡ some v) inv.2 known.element-blocks.is in
     let at : get_elem? init i ≡ some v = mapped-at (decrypt K) init i v lt read in
-    let out : known.AES_decrypt-out.result ≡ decrypt K v = known.AES_decrypt-out.ensures.value K known.invariant_of-self.holds in
+    let out : known.borrow-decrypt_block.new ≡ decrypt K v = known.decrypt_block.ensures.value in
     let next : known.i.result ≡ suc i = known.i.is ∙ omega in
       ( inv.0, omega (inv.1, known.i.is, known.blocks-test.is),
         ap (λ o. set known.blocks.blocks i o) out ∙ ap (λ l. set l i (decrypt K v)) inv.2
@@ -67,38 +66,7 @@ keys-impl-Keys-decrypt_blocks-blocks-preserved known =
 pub keys-impl-Keys-decrypt_blocks-returns {𝓁} : keys-impl-Keys-decrypt_blocks-returns-goal {𝓁}
 keys-impl-Keys-decrypt_blocks-returns known =
     let inv = known.blocks.invariant in
-    let K : List ℕ = take known.fields_of-self.len known.fields_of-self.secret in
+    let K : List ℕ = known.args.self.now in
     let init : List (List ℕ) = known.args.blocks.old in
     let all : known.blocks.i ≡ length init = omega (inv.0, inv.1, known.blocks-test.is) in
       known.end-blocks ∙ inv.2 ∙ mapped-all (decrypt K) init init known.blocks.i all all
-        ∙ sym (ap (λ s. map (decrypt s) init) known.fields_of-self.is)
-
-pub keys-impl-Keys-decrypt_blocks_b2b-blocks-preserved {𝓁} : keys-impl-Keys-decrypt_blocks_b2b-blocks-preserved-goal {𝓁}
-keys-impl-Keys-decrypt_blocks_b2b-blocks-preserved known =
-    let inv = known.blocks.invariant in
-    let K : List ℕ = take known.fields_of-self.len known.fields_of-self.secret in
-    let inp : List (List ℕ) = known.args.inp.now in
-    let init : List (List ℕ) = known.args.out.old in
-    let i : ℕ = known.blocks.i in
-    let v : List ℕ = known.element-inp.value in
-    let lt : i < length init = omega (inv.1, known.blocks-test.is) in
-    let out : known.AES_decrypt-out.result ≡ decrypt K v = known.AES_decrypt-out.ensures.value K known.invariant_of-self.holds in
-    let next : known.i.result ≡ suc i = known.i.is ∙ omega in
-      ( inv.0, inv.1, omega (inv.2, known.i.is, known.blocks-test.is),
-        ap (λ o. set known.blocks.out i o) out ∙ ap (λ l. set l i (decrypt K v)) inv.3
-          ∙ mapped-step (decrypt K) inp init i v known.element-inp.is lt
-          ∙ ap (λ k. map (decrypt K) (take k inp) ++ drop k init) (sym next) )
-
-pub keys-impl-Keys-decrypt_blocks_b2b-returns {𝓁} : keys-impl-Keys-decrypt_blocks_b2b-returns-goal {𝓁}
-keys-impl-Keys-decrypt_blocks_b2b-returns known =
-    let inv = known.blocks.invariant in
-    let K : List ℕ = take known.fields_of-self.len known.fields_of-self.secret in
-    let inp : List (List ℕ) = known.args.inp.now in
-    let init : List (List ℕ) = known.args.out.old in
-    let all : known.blocks.i ≡ length inp = omega (inv.0, inv.2, known.blocks-test.is) in
-    let other : known.blocks.i ≡ length init = omega (inv.1, inv.2, known.blocks-test.is) in
-    let core : known.args.out.new ≡ map (decrypt known.args.self.now) inp =
-      known.end-out ∙ inv.3 ∙ mapped-all (decrypt K) inp init known.blocks.i all other
-        ∙ sym (ap (λ s. map (decrypt s) inp) known.fields_of-self.is) in
-    let fits : eqb (length inp) (length init) ≡ true = grind (known.if-n-len.is, known.len.ensures.value, known.len-n.ensures.value) in
-      pick-true _ fits (refl, core)

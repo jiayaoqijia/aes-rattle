@@ -7,9 +7,10 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.aes_core.specs.Fips use rounds, schedule
+from Rattle.aes_core.specs.Fips use inv_rounds, rounds, schedule
 from Rattle.aes_core.specs.Internal use bytes
-from Rattle.aes_sixteen.crate.given use impl-AES_PLANES-new-given, encrypt_vectors-given, joined-given
+from Rattle.aes_sixteen.crate.given use
+    decrypt_vectors-given, encrypt_vectors-given, impl-AES_PLANES-new-given, joined-given
 from Rattle.aes_sixteen.specs.Layout use HoldsPlanes, block, half, none
 from native.List use drop, get_or, length, take
 from std.List use List, [], ◌++◌
@@ -34,6 +35,18 @@ encrypt_vectors = record {
     × ((k : List ℕ) → HoldsPlanes k now.key.now.keys now.key.now.rounds →
         (r h : ℕ) → r < 8 → h < 2 →
           block now.s r h ≡ rounds (schedule k) (now.i - 1) (half (take 32 (drop (32 * r) now.inp.now)) h));
+  loop-i-measure = λ now. now.key.rounds - now.i;
+}
+
+abbrev pub decrypt_vectors {𝓁} : decrypt_vectors-given {𝓁, _}
+decrypt_vectors = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i - 1 ≤ now.key.now.rounds - 1)
+    × ((k : List ℕ) → HoldsPlanes k now.key.now.keys now.key.now.rounds →
+        (r h : ℕ) → r < 8 → h < 2 →
+          block now.s r h
+          ≡ inv_rounds now.key.now.rounds (schedule k) (now.i - 1) (half (take 32 (drop (32 * r) now.inp.now)) h));
   loop-i-measure = λ now. now.key.rounds - now.i;
 }
 
