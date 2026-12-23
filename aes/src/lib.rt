@@ -1,0 +1,106 @@
+// Copyright 2026 The aes-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! AES-128, AES-192 and AES-256, with the interface of the Rust crate `aes` 0.9.
+//!
+//! A cipher is seen in contracts as its key, a list of 16, 24 or 32 bytes, and each block it gives is `encrypt` or
+//! `decrypt` of FIPS 197 under that key, as `Rattle.aes_core.specs` defines them. Encryption goes 16 blocks at a time
+//! through the bit-sliced code of `aes_sixteen`, and a single block beside 15 of zeros, which is faster than the code
+//! for one. Decryption goes a block at a time through the constant-time code of OpenSSL in `aes_core`. No branch, early
+//! end or table lookup in this source depends on the key or the data. Nothing is proved or measured about timing.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.aes_core.specs use Block, Holds, decrypt, encrypt };
+ghost { from Rattle.aes_sixteen.specs use HoldsPlanes, block_of };
+ghost { from native.List use take };
+ghost { from std.List use map };
+
+mod keys;
+
+pub use crate::keys::{
+    Aes128, Aes128Dec, Aes128Enc, Aes192, Aes192Dec, Aes192Enc, Aes256, Aes256Dec, Aes256Enc,
+};
+
+use std::fmt;
+
+/// The error of `new_from_slice` for a key of the wrong length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Drop)]
+pub struct InvalidLength;
+
+impl fmt::Display for InvalidLength {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Invalid Length")
+    }
+}
+
+impl std::error::Error for InvalidLength {}
+
+/// The error of `encrypt_blocks_b2b` and `decrypt_blocks_b2b` for two slices of different lengths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Drop)]
+pub struct NotEqualError;
+
+impl fmt::Display for NotEqualError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Length of input slices is not equal")
+    }
+}
+
+impl std::error::Error for NotEqualError {}
+
+/// A block cipher that encrypts: the crate's `BlockCipherEncrypt`. Contracts see it as its key.
+pub trait BlockEncrypt: Drop + Copy {
+    ghost key: { Self → List ℕ };
+
+    /// Encrypts one block in place.
+    fn encrypt_block(&self, block: &mut [u8; 16])
+        ensures { block.new ≡ encrypt (key self.now) block.old };
+
+    /// Encrypts `inp` into `out`.
+    fn encrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16])
+        ensures { out.new ≡ encrypt (key self.now) inp.now };
+
+    /// Encrypts each block in place.
+    fn encrypt_blocks(&self, blocks: &mut [[u8; 16]])
+        ensures { blocks.new ≡ map (encrypt (key self.now)) blocks.old };
+
+    /// Encrypts each block of `inp` into `out`, which must be as long, or else `NotEqualError`.
+    fn encrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError>
+        ensures {
+            cond (eqb (length inp.now) (length out.old))
+              ((result ≡ Ok tt) × (out.new ≡ map (encrypt (key self.now)) inp.now))
+              ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (out.new ≡ out.old))
+        };
+
+    /// Encrypts 16 blocks at once, as 256 bytes: the way that CTR mode uses.
+    fn encrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256]
+        ensures { (j : ℕ) → j < 16 → block_of result j ≡ encrypt (key self.now) (block_of blocks.now j) };
+}
+
+/// A block cipher that decrypts: the crate's `BlockCipherDecrypt`.
+pub trait BlockDecrypt: Drop + Copy {
+    ghost key: { Self → List ℕ };
+
+    /// Decrypts one block in place.
+    fn decrypt_block(&self, block: &mut [u8; 16])
+        ensures { block.new ≡ decrypt (key self.now) block.old }
+        ensures undoes { (p : List ℕ) → Block p → block.old ≡ encrypt (key self.now) p → block.new ≡ p };
+
+    /// Decrypts `inp` into `out`.
+    fn decrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16])
+        ensures { out.new ≡ decrypt (key self.now) inp.now }
+        ensures undoes { (p : List ℕ) → Block p → inp.now ≡ encrypt (key self.now) p → out.new ≡ p };
+
+    /// Decrypts each block in place.
+    fn decrypt_blocks(&self, blocks: &mut [[u8; 16]])
+        ensures { blocks.new ≡ map (decrypt (key self.now)) blocks.old };
+
+    /// Decrypts each block of `inp` into `out`, which must be as long, or else `NotEqualError`.
+    fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError>
+        ensures {
+            cond (eqb (length inp.now) (length out.old))
+              ((result ≡ Ok tt) × (out.new ≡ map (decrypt (key self.now)) inp.now))
+              ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (out.new ≡ out.old))
+        };
+}

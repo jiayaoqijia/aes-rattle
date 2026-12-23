@@ -1,0 +1,449 @@
+// Copyright 2026 The aes-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Cipher block chaining over any block cipher of this library, with the interface of the Rust crate `cbc` 0.2 and the
+//! padding of PKCS #7 from `block-padding` 0.4.
+//!
+//! An `Encryptor<C>` or a `Decryptor<C>` is seen in contracts as its cipher and the block that the next one is added
+//! to. `specs/Mode.antt` defines the chaining and the padding. Padding is checked over the whole last block, with no
+//! branch or early end that depends on its bytes; only the answer, padded well or not, picks `Ok` or `Err`. Whoever
+//! sees that answer learns something about the plain text: a server that tells a stranger whether the padding of their
+//! cipher text was good lets them decrypt it, one byte at a time. So never tell, and prefer an authenticated mode such
+//! as AES-GCM. Nothing is proved or measured about timing.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.aes_core.specs use decrypt, encrypt, sum };
+ghost { from native.List use drop, take };
+ghost { from native.Bool use eqb, leb };
+
+use aes::{BlockDecrypt, BlockEncrypt};
+use aes_ctr::add;
+use core::slice::{chunk_at_mut, copy_chunk_at};
+use std::fmt;
+use std::marker::Model;
+
+/// The error of `encrypt_padded` when the buffer has no room for the padded text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Drop)]
+pub struct PadError;
+
+impl fmt::Display for PadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Padding error")
+    }
+}
+
+impl std::error::Error for PadError {}
+
+/// The error of `decrypt_padded` when the cipher text is no whole number of blocks, or the padding is bad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Drop)]
+pub struct UnpadError;
+
+impl fmt::Display for UnpadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Unpad Error")
+    }
+}
+
+impl std::error::Error for UnpadError {}
+
+/// Encrypts n blocks of `buf` in place, chained from `iv`, and leaves the last cipher block in `iv`.
+fn chain_in_place<C: BlockEncrypt>(cipher: &C, iv: &mut [u8; 16], buf: &mut [u8], n: usize)
+    requires { 16 * n ≤ length buf.old }
+    ensures {
+        (buf.new ≡ specs.chain (encrypt (C-BlockEncrypt.key cipher.now)) iv.old n buf.old ++ drop (16 * n) buf.old)
+        × (iv.new ≡ specs.chained (encrypt (C-BlockEncrypt.key cipher.now)) iv.old n buf.old)
+    }
+{
+    let mut b: usize = 0;
+    'blocks: while b < n {
+        let mut block = copy_chunk_at::<u8, 16>(buf, 16 * b);
+        add(block.as_mut_slice(), iv.as_slice());
+        cipher.encrypt_block(&mut block);
+        *chunk_at_mut::<u8, 16>(buf, 16 * b) = block;
+        *iv = block;
+        b += 1;
+    }
+}
+
+/// Decrypts n blocks of `buf` in place, chained from `iv`, and leaves the last cipher block in `iv`.
+fn unchain_in_place<C: BlockDecrypt>(cipher: &C, iv: &mut [u8; 16], buf: &mut [u8], n: usize)
+    requires { 16 * n ≤ length buf.old }
+    ensures {
+        (buf.new ≡ specs.unchain (decrypt (C-BlockDecrypt.key cipher.now)) iv.old n buf.old ++ drop (16 * n) buf.old)
+        × (iv.new ≡ specs.unchained iv.old n buf.old)
+    }
+{
+    let mut b: usize = 0;
+    'blocks: while b < n {
+        let sealed = copy_chunk_at::<u8, 16>(buf, 16 * b);
+        let mut block = sealed;
+        cipher.decrypt_block(&mut block);
+        add(block.as_mut_slice(), iv.as_slice());
+        *chunk_at_mut::<u8, 16>(buf, 16 * b) = block;
+        *iv = sealed;
+        b += 1;
+    }
+}
+
+/// Pads the first `msg_len` bytes of `buf`, by PKCS #7, in place.
+fn pad_in_place(buf: &mut [u8], msg_len: usize)
+    requires { specs.padded_length msg_len ≤ length buf.old }
+    ensures { buf.new ≡ specs.pad (take msg_len buf.old) ++ drop (specs.padded_length msg_len) buf.old }
+{
+    let end = 16 * (msg_len / 16 + 1);
+    let k = 16 - msg_len % 16;
+    let mut i = msg_len;
+    'pad: while i < end {
+        buf[i] = k as u8;
+        i += 1;
+    }
+}
+
+/// Whether `buf` is padded well, and if so how long the text is without its padding. Only the length of `buf` picks a
+/// branch.
+fn check_padding(buf: &[u8]) -> (bool, usize)
+    ensures { result.0 ≡ specs.well_padded buf.now }
+    ensures { result.0 ≡ true → result.1 ≡ length buf.now - specs.pad_len buf.now }
+{
+    let n = buf.len();
+    if n < 16 {
+        return (false, 0);
+    }
+    let last = copy_chunk_at::<u8, 16>(buf, n - 16);
+    let k = last[15] as usize;
+    let mut bad = (k == 0) | (k > 16);
+    let mut i: usize = 0;
+    'pad: while i < 16 {
+        bad = bad | ((i + k >= 16) & (last[i] as usize != k));
+        i += 1;
+    }
+    (!bad, n - 16 + (272 - k) % 256)
+}
+
+/// Pads the first `msg_len` bytes of `buf` and encrypts them in place, chained from `iv`.
+fn pad_and_chain<C: BlockEncrypt>(cipher: &C, iv: &[u8; 16], buf: &mut [u8], msg_len: usize)
+    requires { specs.padded_length msg_len ≤ length buf.old }
+    ensures {
+        buf.new ≡
+          specs.chain (encrypt (C-BlockEncrypt.key cipher.now)) iv.now (msg_len / 16 + 1) (specs.pad (take msg_len buf.old))
+            ++ drop (specs.padded_length msg_len) buf.old
+    }
+{
+    pad_in_place(buf, msg_len);
+    let mut last = *iv;
+    chain_in_place(cipher, &mut last, buf, msg_len / 16 + 1);
+}
+
+/// Pads `msg` and writes it encrypted to the start of `out`, chained from `iv`.
+fn pad_and_chain_from<C: BlockEncrypt>(cipher: &C, iv: &[u8; 16], msg: &[u8], out: &mut [u8])
+    requires { specs.padded_length (length msg.now) ≤ length out.old }
+    ensures {
+        out.new ≡
+          specs.chain (encrypt (C-BlockEncrypt.key cipher.now)) iv.now (length msg.now / 16 + 1) (specs.pad msg.now)
+            ++ drop (specs.padded_length (length msg.now)) out.old
+    }
+{
+    let m = msg.len();
+    out.split_at_mut(m).0.copy_from_slice(msg);
+    pad_and_chain(cipher, iv, out, m);
+}
+
+/// Decrypts all of `buf` in place, chained from `iv`.
+fn unchain_all<C: BlockDecrypt>(cipher: &C, iv: &[u8; 16], buf: &mut [u8])
+    requires { length buf.old % 16 ≡ 0 }
+    ensures { buf.new ≡ specs.unchain (decrypt (C-BlockDecrypt.key cipher.now)) iv.now (length buf.old / 16) buf.old }
+{
+    let n = buf.len();
+    let mut last = *iv;
+    unchain_in_place(cipher, &mut last, buf, n / 16);
+}
+
+/// Decrypts `inp` into the start of `out`, chained from `iv`.
+fn unchain_from<C: BlockDecrypt>(cipher: &C, iv: &[u8; 16], inp: &[u8], out: &mut [u8])
+    requires { length inp.now ≤ length out.old }
+    requires { length inp.now % 16 ≡ 0 }
+    ensures {
+        out.new ≡
+          specs.unchain (decrypt (C-BlockDecrypt.key cipher.now)) iv.now (length inp.now / 16) inp.now
+            ++ drop (length inp.now) out.old
+    }
+{
+    let n = inp.len();
+    out.split_at_mut(n).0.copy_from_slice(inp);
+    let mut last = *iv;
+    unchain_in_place(cipher, &mut last, out, n / 16);
+}
+
+/// Cipher block chaining, to encrypt.
+#[derive(Drop)]
+#[keyed_by(BlockEncrypt)]
+pub struct Encryptor<C: BlockEncrypt> {
+    cipher: C,
+    iv: [u8; 16],
+}
+
+impl<C: BlockEncrypt> Model for Encryptor<C> {
+    ghost Value = { C × List ℕ };
+    ghost Encryptor = { λ cipher iv. (cipher, iv) };
+}
+
+impl<C: BlockEncrypt> Clone for Encryptor<C> {
+    fn clone(&self) -> Encryptor<C> {
+        Encryptor { cipher: self.cipher, iv: self.iv }
+    }
+}
+
+impl<C: BlockEncrypt> fmt::Debug for Encryptor<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("cbc::Encryptor { ... }")
+    }
+}
+
+impl<C: BlockEncrypt> Encryptor<C> {
+    /// Chaining with this cipher, from `iv`.
+    pub fn inner_iv_init(cipher: C, iv: &[u8; 16]) -> Encryptor<C>
+        ensures { result ≡ (cipher, iv.now) }
+    {
+        Encryptor { cipher, iv: *iv }
+    }
+
+    /// The block that the next one is added to.
+    pub fn iv_state(&self) -> [u8; 16]
+        ensures { result ≡ self.now.1 }
+    {
+        self.iv
+    }
+
+    /// Starts again from `iv`.
+    pub fn set_iv(&mut self, iv: &[u8; 16])
+        ensures { self.new ≡ (self.old.0, iv.now) }
+    {
+        self.iv = *iv;
+    }
+
+    /// Encrypts one block in place, chained to the last.
+    pub fn encrypt_block(&mut self, block: &mut [u8; 16])
+        ensures { block.new ≡ encrypt (C-BlockEncrypt.key self.old.0) (sum block.old self.old.1) }
+        ensures { self.new ≡ (self.old.0, block.new) }
+    {
+        add(block.as_mut_slice(), self.iv.as_slice());
+        self.cipher.encrypt_block(block);
+        self.iv = *block;
+    }
+
+    /// Pads the first `msg_len` bytes of `buf` and encrypts them in place, or else `PadError`, which changes nothing,
+    /// if `buf` has no room for the padding.
+    pub fn encrypt_padded(self, buf: &mut [u8], msg_len: usize) -> Result<&[u8], PadError>
+        ensures {
+            cond (leb (specs.padded_length msg_len) (length buf.old))
+              ((buf.new ≡
+                  specs.chain (encrypt (C-BlockEncrypt.key self.0)) self.1 (msg_len / 16 + 1) (specs.pad (take msg_len buf.old))
+                    ++ drop (specs.padded_length msg_len) buf.old)
+                × elim result [ Ok out ↦ out.now ≡ take (specs.padded_length msg_len) buf.new | Err _ ↦ ⊥ ])
+              ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (buf.new ≡ buf.old))
+        }
+    {
+        let n = buf.len();
+        if msg_len > n {
+            return Err(PadError);
+        }
+        if n / 16 <= msg_len / 16 {
+            return Err(PadError);
+        }
+        let end = 16 * (msg_len / 16 + 1);
+        pad_and_chain(&self.cipher, &self.iv, buf, msg_len);
+        Ok(buf.split_at(end).0)
+    }
+
+    /// Pads `msg` and writes it encrypted to the start of `out`, or else `PadError`, which changes nothing, if `out`
+    /// has no room for it.
+    pub fn encrypt_padded_b2b<'a>(self, msg: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], PadError>
+        ensures {
+            cond (leb (specs.padded_length (length msg.now)) (length out.old))
+              ((out.new ≡
+                  specs.chain (encrypt (C-BlockEncrypt.key self.0)) self.1 (length msg.now / 16 + 1) (specs.pad msg.now)
+                    ++ drop (specs.padded_length (length msg.now)) out.old)
+                × elim result [ Ok o ↦ o.now ≡ take (specs.padded_length (length msg.now)) out.new | Err _ ↦ ⊥ ])
+              ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (out.new ≡ out.old))
+        }
+    {
+        let m = msg.len();
+        if m > out.len() {
+            return Err(PadError);
+        }
+        if out.len() / 16 <= m / 16 {
+            return Err(PadError);
+        }
+        let end = 16 * (m / 16 + 1);
+        pad_and_chain_from(&self.cipher, &self.iv, msg, out);
+        Ok(out.split_at(end).0)
+    }
+
+    /// `msg`, padded and encrypted.
+    pub fn encrypt_padded_vec(self, msg: &[u8]) -> Vec<u8>
+        ensures { result ≡ specs.chain (encrypt (C-BlockEncrypt.key self.0)) self.1 (length msg.now / 16 + 1) (specs.pad msg.now) }
+    {
+        let m = msg.len();
+        let end = 16 * (m / 16 + 1);
+        let k = (16 - m % 16) as u8;
+        let mut out: Vec<u8> = Vec::new();
+        for &x in msg {
+            out.push(x);
+        }
+        let mut j: usize = m;
+        'pad: while j < end {
+            out.push(k);
+            j += 1;
+        }
+        let mut iv = self.iv;
+        chain_in_place(&self.cipher, &mut iv, out.as_mut_slice(), m / 16 + 1);
+        out
+    }
+}
+
+/// Cipher block chaining, to decrypt.
+#[derive(Drop)]
+#[keyed_by(BlockDecrypt)]
+pub struct Decryptor<C: BlockDecrypt> {
+    cipher: C,
+    iv: [u8; 16],
+}
+
+impl<C: BlockDecrypt> Model for Decryptor<C> {
+    ghost Value = { C × List ℕ };
+    ghost Decryptor = { λ cipher iv. (cipher, iv) };
+}
+
+impl<C: BlockDecrypt> Clone for Decryptor<C> {
+    fn clone(&self) -> Decryptor<C> {
+        Decryptor { cipher: self.cipher, iv: self.iv }
+    }
+}
+
+impl<C: BlockDecrypt> fmt::Debug for Decryptor<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("cbc::Decryptor { ... }")
+    }
+}
+
+impl<C: BlockDecrypt> Decryptor<C> {
+    /// Chaining with this cipher, from `iv`.
+    pub fn inner_iv_init(cipher: C, iv: &[u8; 16]) -> Decryptor<C>
+        ensures { result ≡ (cipher, iv.now) }
+    {
+        Decryptor { cipher, iv: *iv }
+    }
+
+    /// The block that is added to the next one.
+    pub fn iv_state(&self) -> [u8; 16]
+        ensures { result ≡ self.now.1 }
+    {
+        self.iv
+    }
+
+    /// Starts again from `iv`.
+    pub fn set_iv(&mut self, iv: &[u8; 16])
+        ensures { self.new ≡ (self.old.0, iv.now) }
+    {
+        self.iv = *iv;
+    }
+
+    /// Decrypts one block in place, chained to the last.
+    pub fn decrypt_block(&mut self, block: &mut [u8; 16])
+        ensures { block.new ≡ sum (decrypt (C-BlockDecrypt.key self.old.0) block.old) self.old.1 }
+        ensures { self.new ≡ (self.old.0, block.old) }
+    {
+        let sealed = *block;
+        self.cipher.decrypt_block(block);
+        add(block.as_mut_slice(), self.iv.as_slice());
+        self.iv = sealed;
+    }
+
+    /// Decrypts `buf` in place and takes its padding off. `UnpadError` if `buf` is no whole number of blocks, which
+    /// changes nothing, or if the padding is bad, when `buf` is left decrypted. Never tell a stranger which.
+    pub fn decrypt_padded(self, buf: &mut [u8]) -> Result<&[u8], UnpadError>
+        ensures {
+            cond (eqb (length buf.old % 16) 0)
+              ((buf.new ≡ specs.unchain (decrypt (C-BlockDecrypt.key self.0)) self.1 (length buf.old / 16) buf.old)
+                × cond (specs.well_padded buf.new)
+                    (elim result [ Ok out ↦ out.now ≡ take (length buf.old - specs.pad_len buf.new) buf.new | Err _ ↦ ⊥ ])
+                    (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]))
+              ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (buf.new ≡ buf.old))
+        }
+    {
+        let n = buf.len();
+        if n % 16 != 0 {
+            return Err(UnpadError);
+        }
+        unchain_all(&self.cipher, &self.iv, buf);
+        let (good, len) = check_padding(buf);
+        if !good {
+            return Err(UnpadError);
+        }
+        Ok(buf.split_at(len).0)
+    }
+
+    /// Decrypts `inp` into the start of `out` and takes its padding off. `UnpadError`, which changes nothing, if `out`
+    /// is shorter than `inp` or `inp` is no whole number of blocks; or else, with `out` written, if the padding is bad.
+    /// Never tell a stranger which.
+    pub fn decrypt_padded_b2b<'a>(self, inp: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], UnpadError>
+        ensures {
+            cond (leb (length inp.now) (length out.old) && eqb (length inp.now % 16) 0)
+              ((out.new ≡
+                  specs.unchain (decrypt (C-BlockDecrypt.key self.0)) self.1 (length inp.now / 16) inp.now
+                    ++ drop (length inp.now) out.old)
+                × cond (specs.well_padded (take (length inp.now) out.new))
+                    (elim result [
+                      | Ok o ↦ o.now ≡ take (length inp.now - specs.pad_len (take (length inp.now) out.new)) out.new
+                      | Err _ ↦ ⊥
+                    ])
+                    (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]))
+              ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (out.new ≡ out.old))
+        }
+    {
+        let n = inp.len();
+        if out.len() < n {
+            return Err(UnpadError);
+        }
+        if n % 16 != 0 {
+            return Err(UnpadError);
+        }
+        unchain_from(&self.cipher, &self.iv, inp, out);
+        let (good, len) = check_padding(out.split_at(n).0);
+        if !good {
+            return Err(UnpadError);
+        }
+        Ok(out.split_at(len).0)
+    }
+
+    /// `inp`, decrypted, without its padding. `UnpadError` if `inp` is no whole number of blocks or the padding is bad.
+    /// Never tell a stranger which.
+    pub fn decrypt_padded_vec(self, inp: &[u8]) -> Result<Vec<u8>, UnpadError>
+        ensures {
+            cond (eqb (length inp.now % 16) 0
+                    && specs.well_padded (specs.unchain (decrypt (C-BlockDecrypt.key self.0)) self.1 (length inp.now / 16) inp.now))
+              (result ≡ Ok (take (length inp.now
+                                   - specs.pad_len (specs.unchain (decrypt (C-BlockDecrypt.key self.0)) self.1 (length inp.now / 16) inp.now))
+                              (specs.unchain (decrypt (C-BlockDecrypt.key self.0)) self.1 (length inp.now / 16) inp.now)))
+              (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ])
+        }
+    {
+        let n = inp.len();
+        if n % 16 != 0 {
+            return Err(UnpadError);
+        }
+        let mut out: Vec<u8> = Vec::new();
+        for &x in inp {
+            out.push(x);
+        }
+        unchain_all(&self.cipher, &self.iv, out.as_mut_slice());
+        let (good, len) = check_padding(out.as_slice());
+        if !good {
+            return Err(UnpadError);
+        }
+        out.truncate(len);
+        Ok(out)
+    }
+}

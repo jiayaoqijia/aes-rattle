@@ -1,0 +1,16 @@
+# The same benchmark, with the Rust crates.
+[package]
+name = "bench-rust"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+aes = "=0.9.4"
+ctr = "=0.10.1"
+cbc = { version = "=0.2.1", features = ["alloc", "block-padding"] }
+
+[profile.release]
+lto = true
+codegen-units = 1

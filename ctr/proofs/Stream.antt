@@ -1,0 +1,208 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The key stream, cut into pieces: a piece of one block, 16 whole blocks, and a text that has its first bytes done.
+
+from Prim.Native.Nat use bit_xor, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.aes_core.specs.Fips use sum
+from Rattle.ctr.specs.Counter use key_byte, stream
+from Rattle.ctr.specs.Lemmas.Pieces use length-stream, length-sum, stream-append, sum-append
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop_of_length-le, replicate, set, drop-take, drop_left, length-take, take-append_of_le, take-take, get_or, length, length-append, length-drop, length-take, take, take-add, take-append-drop,
+    take_left, take_of_length-le, drop_of_length-le
+from native.Bits use zero-bit_xor
+from std.Bool use Bool, cond, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Pieces of the stream
+
+-- A list is its first item and the rest.
+opened : (B : List ℕ) (o : ℕ) → o < length B → drop o B ≡ get_or B o 0 ∷ drop (suc o) B
+opened [] o lt = absurd (omega lt)
+opened (x ∷ B) zero lt = refl
+opened (x ∷ B) (suc o) lt = opened B o (omega lt)
+
+-- Bytes o to o + m of block j.
+pub in-block : (E : List ℕ → List ℕ) (C : ℕ → List ℕ) (B : List ℕ) (j o m : ℕ) → E (C j) ≡ B → length B ≡ 16 →
+    o + m ≤ 16 → stream E C (16 * j + o) m ≡ take m (drop o B)
+in-block E C B j o zero is long fits = refl
+in-block E C B j o (suc m) is long fits =
+    let e1 : (16 * j + o) / 16 ≡ j = omega in
+    let e2 : (16 * j + o) % 16 ≡ o = omega in
+    let e3 : suc (16 * j + o) ≡ 16 * j + suc o = omega in
+    let here : key_byte E C (16 * j + o) ≡ get_or B o 0 =
+      ap (λ k. get_or (E (C k)) ((16 * j + o) % 16) 0) e1 ∙ ap (λ i. get_or (E (C j)) i 0) e2 ∙ ap (λ b. get_or b o 0) is in
+    let rest : stream E C (suc (16 * j + o)) m ≡ take m (drop (suc o) B) =
+      ap (λ q. stream E C q m) e3 ∙ in-block E C B j (suc o) m is long (omega fits) in
+      ap₂ (λ a r. a ∷ r) here rest ∙ ap (take (suc m)) (sym (opened B o (omega (long, fits))))
+
+-- n whole blocks from block j, as the cipher made them.
+pub blocks-stream : (E : List ℕ → List ℕ) (C : ℕ → List ℕ) (n j : ℕ) (R : List ℕ) → length R ≡ 16 * n →
+    ((i : ℕ) → i < n → take 16 (drop (16 * i) R) ≡ E (C (j + i))) → R ≡ stream E C (16 * j) (16 * n)
+blocks-stream E C zero j [] long is = refl
+blocks-stream E C zero j (x ∷ R) long is = absurd (omega long)
+blocks-stream E C (suc n) j R long is =
+    let B : List ℕ = take 16 R in
+    let lengthB : length B ≡ 16 = length-take 16 R ∙ omega long in
+    let e0 : j ≡ j + 0 = omega in
+    let first : E (C j) ≡ B = ap (λ k. E (C k)) e0 ∙ sym (is 0 omega) in
+    let head : B ≡ stream E C (16 * j + 0) 16 =
+      sym (in-block E C B j 0 16 first lengthB omega ∙ take_of_length-le B {i = 16} (omega lengthB)) in
+    let e4 : 16 * j + 0 ≡ 16 * j = omega in
+    let e5 : 16 * suc j ≡ 16 * j + 16 = omega in
+    let e6 : 16 + 16 * n ≡ 16 * suc n = omega in
+    let tail : drop 16 R ≡ stream E C (16 * suc j) (16 * n) =
+      blocks-stream E C n (suc j) (drop 16 R) (length-drop 16 R ∙ omega long) (λ i below.
+        ap (take 16) (drop-drop (16 * i) 16 R ∙ ap (λ m. drop m R) omega)
+          ∙ is (suc i) (omega below) ∙ ap (λ k. E (C k)) omega) in
+      sym (take-append-drop 16 R)
+        ∙ ap₂ (λ a b. a ++ b) head tail
+        ∙ ap₂ (λ a b. stream E C a 16 ++ stream E C b (16 * n)) e4 e5
+        ∙ sym (stream-append E C (16 * j) 16 (16 * n))
+        ∙ ap (stream E C (16 * j)) e6
+
+-- ---- A text with its first bytes done
+
+-- The first d bytes of `B` are those of `X` with the stream from byte p added, and the rest are those of `X`.
+abbrev pub Done : (List ℕ → List ℕ) → (ℕ → List ℕ) → ℕ → List ℕ → List ℕ → ℕ → Type 0
+Done E C p X B d = B ≡ sum (take d X) (stream E C p d) ++ drop d X
+
+-- Adding the next m bytes of the stream.
+pub done-more : (E : List ℕ → List ℕ) (C : ℕ → List ℕ) (p : ℕ) (X B S : List ℕ) (d m : ℕ) → Done E C p X B d →
+    S ≡ stream E C (p + d) m → d + m ≤ length X →
+    Done E C p X (take d B ++ sum (take m (drop d B)) S ++ drop (d + m) B) (d + m)
+done-more E C p X B S d m before is fits =
+    let T : List ℕ = take d X in
+    let D : List ℕ = sum T (stream E C p d) in
+    let lengthT : length T ≡ d = length-take d X ∙ omega fits in
+    let lengthD : length D ≡ d = length-sum T _ (lengthT ∙ sym (length-stream E C p d)) ∙ lengthT in
+    let front : take d B ≡ D = ap (take d) before ∙ ap (λ k. take k (D ++ drop d X)) (sym lengthD) ∙ take_left D _ in
+    let back : drop d B ≡ drop d X = ap (drop d) before ∙ ap (λ k. drop k (D ++ drop d X)) (sym lengthD) ∙ drop_left D _ in
+    let rest : drop (d + m) B ≡ drop m (drop d X) =
+      sym (drop-drop m d B) ∙ ap (drop m) back in
+    let U : List ℕ = take m (drop d X) in
+    let lengthU : length U ≡ length S = length-take m (drop d X) ∙ omega (length-drop d X, fits)
+      ∙ sym (ap length is ∙ length-stream E C (p + d) m) in
+      ap₂ (λ a b. a ++ b) (ap₂ (λ a b. a ++ sum b S) front (ap (take m) back)) rest
+        ∙ ap (λ s. D ++ sum U s ++ drop m (drop d X)) is
+        ∙ ap (λ r. r ++ drop m (drop d X)) (sym (sum-append T U (stream E C p d) (stream E C (p + d) m)
+            (lengthT ∙ sym (length-stream E C p d))))
+        ∙ ap₂ (λ a b. sum a b ++ drop m (drop d X)) (sym (take-add d m X)) (sym (stream-append E C p d m))
+        ∙ ap (λ r. sum (take (d + m) X) (stream E C p (d + m)) ++ r) (drop-drop m d X)
+
+-- Nothing is done at first, and all of it at the end.
+pub done-none : (E : List ℕ → List ℕ) (C : ℕ → List ℕ) (p : ℕ) (X : List ℕ) → Done E C p X X 0
+unfolding sum
+done-none E C p X = refl
+
+pub done-all : (E : List ℕ → List ℕ) (C : ℕ → List ℕ) (p : ℕ) (X B : List ℕ) (d : ℕ) → Done E C p X B d →
+    d ≡ length X → B ≡ sum X (stream E C p (length X))
+done-all E C p X B d before all =
+    before ∙ ap (λ k. sum (take k X) (stream E C p k) ++ drop k X) all
+      ∙ ap₂ (λ a b. sum a (stream E C p (length X)) ++ b) (take_of_length-le X (omega)) (drop_of_length-le X (omega))
+      ∙ append-nil _
+
+-- ---- 16 counter blocks, written one at a time
+
+-- Block k of a list of 16 blocks, after block k was written.
+pub chunk-at : (C X : List ℕ) (k : ℕ) → 16 * k ≤ length C → length X ≡ 16 →
+    take 16 (drop (16 * k) (take (16 * k) C ++ X ++ drop (16 * k + 16) C)) ≡ X
+chunk-at C X k fits long =
+    let T : List ℕ = take (16 * k) C in
+    let lengthT : length T ≡ 16 * k = length-take (16 * k) C ∙ omega fits in
+    let D : List ℕ = drop (16 * k + 16) C in
+      ap (take 16)
+        (drop-append_of_le (16 * k) (T ++ X) D (omega (length-append T X, lengthT))
+          ∙ ap (λ m. drop m (T ++ X) ++ D) (sym lengthT) ∙ ap (λ r. r ++ D) (drop_left T X))
+        ∙ ap (λ m. take m (X ++ D)) (sym long) ∙ take_left X D
+
+-- The blocks before it stay as they were.
+pub chunk-below : (C X : List ℕ) (k q : ℕ) → 16 * k ≤ length C → length X ≡ 16 → q < k →
+    take 16 (drop (16 * q) (take (16 * k) C ++ X ++ drop (16 * k + 16) C)) ≡ take 16 (drop (16 * q) C)
+chunk-below C X k q fits long below =
+    let T : List ℕ = take (16 * k) C in
+    let lengthT : length T ≡ 16 * k = length-take (16 * k) C ∙ omega fits in
+    let D : List ℕ = drop (16 * k + 16) C in
+    let lengthQ : length (drop (16 * q) T) ≡ 16 * k - 16 * q = length-drop (16 * q) T ∙ omega lengthT in
+    let least : min 16 (16 * k - 16 * q) ≡ 16 = omega below in
+      ap (take 16)
+        (drop-append_of_le (16 * q) (T ++ X) D (omega (length-append T X, lengthT))
+          ∙ ap (λ r. r ++ D) (drop-append_of_le (16 * q) T X (omega lengthT)))
+        ∙ take-append_of_le 16 (drop (16 * q) T ++ X) D (omega (length-append (drop (16 * q) T) X, lengthQ, below))
+        ∙ take-append_of_le 16 (drop (16 * q) T) X (omega (lengthQ, below))
+        ∙ ap (take 16) (drop-take (16 * q) (16 * k) C)
+        ∙ take-take 16 (16 * k - 16 * q) (drop (16 * q) C)
+        ∙ ap (λ m. take m (drop (16 * q) C)) least
+
+-- ---- Steps of `apply_unchecked`
+
+-- The text after `xor_at` added ks at d, if ks is the stream there.
+pub advance : (E : List ℕ → List ℕ) (C : ℕ → List ℕ) (p : ℕ) (X B B2 ks : List ℕ) (d d2 : ℕ) → Done E C p X B d →
+    B2 ≡ take d B ++ sum (take (length ks) (drop d B)) ks ++ drop (d + length ks) B →
+    ks ≡ stream E C (p + d) (length ks) → d + length ks ≤ length X → d2 ≡ d + length ks → Done E C p X B2 d2
+advance E C p X B B2 ks d d2 before written is fits up =
+    let more : Done E C p X (take d B ++ sum (take (length ks) (drop d B)) ks ++ drop (d + length ks) B) (d + length ks) =
+      done-more E C p X B ks d (length ks) before is fits in
+      subst (λ e. Done E C p X B2 e) (sym up) (subst (λ b. Done E C p X b (d + length ks)) (sym written) more)
+
+-- The first m bytes of the block that the cipher makes of counter block j.
+pub block-is : (E : List ℕ → List ℕ) (C : ℕ → List ℕ) (B : List ℕ) (j p m : ℕ) → E (C j) ≡ B → length B ≡ 16 →
+    p ≡ 16 * j → m ≤ 16 → take m B ≡ stream E C p m
+block-is E C B j p m is long at fits =
+    let zero-is : 16 * j + 0 ≡ p = omega at in
+      sym (in-block E C B j 0 m is long (omega fits)) ∙ ap (λ q. stream E C q m) zero-is
+
+-- The bytes left over from the last block, added at the start.
+pub head-done : (E : List ℕ → List ℕ) (C : ℕ → List ℕ) (X B1 F ks0 ks : List ℕ) (p ctr cached used from : ℕ) →
+    E (C (ctr - 1)) ≡ F → length F ≡ 16 → 1 ≤ ctr → cached < 16 → used ≤ cached → used ≤ length X →
+    p ≡ 16 * ctr - cached → from ≡ 16 - cached → ks0 ≡ drop from F → ks ≡ take used ks0 →
+    B1 ≡ take 0 X ++ sum (take (length ks) (drop 0 X)) ks ++ drop (0 + length ks) X → Done E C p X B1 used
+head-done E C X B1 F ks0 ks p ctr cached used from made long one small fewer fits at start rest front written =
+    let lengthks : length ks ≡ used =
+      ap length front ∙ length-take used ks0 ∙ ap (λ l. min used (length l)) rest
+        ∙ omega (length-drop from F, long, start, fewer, small) in
+    let place : 16 * (ctr - 1) + from ≡ p + 0 = omega (at, start, one, small) in
+    let streamed : ks ≡ stream E C (p + 0) (length ks) =
+      front ∙ ap (take used) rest
+        ∙ sym (in-block E C F (ctr - 1) from used made long (omega (start, fewer, small)))
+        ∙ ap₂ (λ q m. stream E C q m) place (sym lengthks) in
+      advance E C p X X B1 ks 0 used (done-none E C p X) written streamed (omega (lengthks, fits)) (omega lengthks)
+
+-- Three equal parts make equal triples.
+pub triple-eq {ℓ} : {A : Type ℓ} (a a2 : A) (b b2 : List ℕ) (m m2 : ℕ) → a ≡ a2 → b ≡ b2 → m ≡ m2 →
+    let t : A × List ℕ × ℕ = (a, b, m) in let t2 : A × List ℕ × ℕ = (a2, b2, m2) in t ≡ t2
+triple-eq {A} a a2 b b2 m m2 p q r =
+    let first : A → List ℕ → A × List ℕ × ℕ = λ x y. (x, y, m) in
+    let last : ℕ → A × List ℕ × ℕ = λ z. (a2, b2, z) in
+      ap₂ first p q ∙ ap last r
+
+-- ---- Zeros plus the stream
+
+pub sum-zeros : (S : List ℕ) → sum (replicate (length S) 0) S ≡ S
+unfolding sum replicate
+sum-zeros [] = refl
+sum-zeros (x ∷ r) = ap₂ (λ a b. a ∷ b) (zero-bit_xor x) (sum-zeros r)
+
+pub zeros-stream : (E : List ℕ → List ℕ) (C : ℕ → List ℕ) (p n : ℕ) → sum (replicate n 0) (stream E C p n) ≡ stream E C p n
+zeros-stream E C p n =
+    ap (λ m. sum (replicate m 0) (stream E C p n)) (sym (length-stream E C p n)) ∙ sum-zeros (stream E C p n)
+
+-- One more zero written.
+pub zero-step : (X : List ℕ) (i : ℕ) → i < length X →
+    set (replicate i 0 ++ drop i X) i 0 ≡ replicate (suc i) 0 ++ drop (suc i) X
+unfolding set replicate drop length
+zero-step [] i h = absurd (omega h)
+zero-step (x ∷ r) zero h = refl
+zero-step (x ∷ r) (suc i) h = ap (λ l. 0 ∷ l) (zero-step r i (omega h))
+
+-- All zeros, once i reaches the end.
+pub zero-end : (X : List ℕ) (i : ℕ) → length X ≤ i → i ≤ length X → replicate i 0 ++ drop i X ≡ replicate (length X) 0
+zero-end X i above below =
+    let at : i ≡ length X = omega (above, below) in
+      ap (λ l. replicate i 0 ++ l) (drop_of_length-le X {i = i} above) ∙ append-nil (replicate i 0)
+        ∙ ap (λ m. replicate m 0) at
+
+-- A cond that is true.
+pub cond-true {ℓ} : {A B : Type ℓ} (b : Bool) → b ≡ true → A → cond b A B
+cond-true {A} {B} b is a = subst (λ c. cond c A B) (sym is) a

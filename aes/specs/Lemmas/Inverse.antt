@@ -1,0 +1,7 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- FIPS 197, Section 5.3: for every key of 16, 24 or 32 bytes and every block of 16 bytes, `decrypt` gives back what
+-- `encrypt` made of the block. `aes_core` proves it from the definitions alone, with no code in between.
+
+pub from Rattle.aes_core.specs.Lemmas.Inverse use Key, decrypt-encrypt, encrypt-block

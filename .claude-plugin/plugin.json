@@ -1,0 +1,12 @@
+{
+  "name": "aes-rattle",
+  "version": "0.1.0",
+  "description": "Use aes-rattle, proved AES-128, AES-192 and AES-256 in the style of the RustCrypto crates aes, ctr and cbc: one block or many as FIPS 197 defines them, counter mode in six flavors with seeking, and CBC with PKCS #7 padding, with the theorem that decryption gives back what was encrypted.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/aes-rattle",
+  "repository": "https://github.com/jiayaoqijia/aes-rattle"
+}

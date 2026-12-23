@@ -1,0 +1,162 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Decrypting what was padded and encrypted gives it back: for any AES key, any first block and any text, the chained
+-- blocks unchain to the padded text, its padding is good, and taking it off leaves the text.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aes_core.specs.Fips use Block, decrypt, encrypt, sum
+from Rattle.aes_core.specs.Lemmas.Inverse use Key, decrypt-encrypt, encrypt-block
+from Rattle.cbc.specs.Mode use chain, last_block, pad, pad_bad, pad_len, unchain, well_padded
+from native.Bits use bit_xor-lt-two-pow, bit_xor_cancel_right
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, drop_left, get_elem?, get_or, get_or-append_right, get_or-drop, get_or-replicate, get_or-take, length,
+    length-append, length-drop, length-replicate, length-take_of_le, replicate, take, take-add, take_left,
+    take_of_length-le
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- Every item is a byte.
+abbrev pub Bytes : List ℕ → Type 0
+Bytes m = (i x : ℕ) → get_elem? m i ≡ some x → x < 2 ^ 8
+
+-- ---- Sums of bytes
+
+pub length-sum : (s t : List ℕ) → length s ≡ length t → length (sum s t) ≡ length s
+unfolding sum
+length-sum [] [] e = refl
+length-sum [] (y ∷ t) e = refl
+length-sum (x ∷ s) [] e = absurd (omega e)
+length-sum (x ∷ s) (y ∷ t) e = ap suc (length-sum s t (omega e))
+
+pub sum-bytes : (s t : List ℕ) → Bytes s → Bytes t → Bytes (sum s t)
+unfolding sum get_elem?
+sum-bytes [] t bs bt i x at = absurd (cc at)
+sum-bytes (y ∷ s) [] bs bt i x at = absurd (cc at)
+sum-bytes (y ∷ s) (z ∷ t) bs bt zero x at =
+    let e : bit_xor y z ≡ x = cc at in
+      omega (e, bit_xor-lt-two-pow 8 y z (bs 0 y refl) (bt 0 z refl))
+sum-bytes (y ∷ s) (z ∷ t) bs bt (suc i) x at =
+    sum-bytes s t (λ j v h. bs (suc j) v h) (λ j v h. bt (suc j) v h) i x at
+
+pub sum-cancel : (s t : List ℕ) → length s ≡ length t → sum (sum s t) t ≡ s
+unfolding sum
+sum-cancel [] [] e = refl
+sum-cancel [] (y ∷ t) e = refl
+sum-cancel (x ∷ s) [] e = absurd (omega e)
+sum-cancel (x ∷ s) (y ∷ t) e = ap₂ (λ a r. a ∷ r) (bit_xor_cancel_right x y) (sum-cancel s t (omega e))
+
+take-bytes : (n : ℕ) (X : List ℕ) → Bytes X → Bytes (take n X)
+unfolding take get_elem?
+take-bytes zero X b i x at = absurd (cc at)
+take-bytes (suc n) [] b i x at = absurd (cc at)
+take-bytes (suc n) (y ∷ X) b zero x at = b 0 x at
+take-bytes (suc n) (y ∷ X) b (suc i) x at = take-bytes n X (λ j v h. b (suc j) v h) i x at
+
+drop-bytes : (n : ℕ) (X : List ℕ) → Bytes X → Bytes (drop n X)
+unfolding drop get_elem?
+drop-bytes zero X b i x at = b i x at
+drop-bytes (suc n) [] b i x at = absurd (cc at)
+drop-bytes (suc n) (y ∷ X) b i x at = drop-bytes n X (λ j v h. b (suc j) v h) i x at
+
+append-bytes : (s t : List ℕ) → Bytes s → Bytes t → Bytes (s ++ t)
+unfolding get_elem?
+append-bytes [] t bs bt i x at = bt i x at
+append-bytes (y ∷ s) t bs bt zero x at = bs 0 x at
+append-bytes (y ∷ s) t bs bt (suc i) x at = append-bytes s t (λ j v h. bs (suc j) v h) bt i x at
+
+replicate-bytes : (j v : ℕ) → v < 2 ^ 8 → Bytes (replicate j v)
+unfolding replicate get_elem?
+replicate-bytes zero v small i x at = absurd (cc at)
+replicate-bytes (suc j) v small zero x at = let e : v ≡ x = cc at in omega (small, e)
+replicate-bytes (suc j) v small (suc i) x at = replicate-bytes j v small i x at
+
+-- ---- Unchaining undoes chaining
+
+pub unchain-chain : (key iv X : List ℕ) (n : ℕ) → Key key → Block iv → Bytes X → 16 * n ≤ length X →
+    (unchain (decrypt key) iv n (chain (encrypt key) iv n X) ≡ take (16 * n) X)
+    × (length (chain (encrypt key) iv n X) ≡ 16 * n)
+unfolding take
+unchain-chain key iv X zero k b bytes fits = (refl, refl)
+unchain-chain key iv X (suc n) k b bytes fits =
+    let T : List ℕ = take 16 X in
+    let lengthT : length T ≡ 16 = length-take_of_le 16 X (omega fits) in
+    let s : List ℕ = sum T iv in
+    let blockS : Block s = (length-sum T iv (lengthT ∙ sym b.0) ∙ lengthT, sum-bytes T iv (take-bytes 16 X bytes) b.1) in
+    let c : List ℕ = encrypt key s in
+    let blockC : Block c = encrypt-block key s k blockS in
+    let R : List ℕ = chain (encrypt key) c n (drop 16 X) in
+    let ih = unchain-chain key c (drop 16 X) n k blockC (drop-bytes 16 X bytes) (omega (length-drop 16 X, fits)) in
+    let front : take 16 (c ++ R) ≡ c = ap (λ m. take m (c ++ R)) (sym blockC.0) ∙ take_left c R in
+    let back : drop 16 (c ++ R) ≡ R = ap (λ m. drop m (c ++ R)) (sym blockC.0) ∙ drop_left c R in
+    let first : sum (decrypt key c) iv ≡ T = ap (λ p. sum p iv) (decrypt-encrypt key s k blockS) ∙ sum-cancel T iv (lengthT ∙ sym b.0) in
+    let at : 16 * suc n ≡ 16 + 16 * n = omega in
+      ( ap₂ (λ f r. sum (decrypt key f) iv ++ unchain (decrypt key) f n r) front back
+          ∙ ap₂ (λ a r. a ++ r) first ih.0
+          ∙ sym (ap (λ m. take m X) at ∙ take-add 16 (16 * n) X)
+      , length-append c R ∙ omega (blockC.0, ih.1) )
+
+-- ---- Padding comes off
+
+-- The padding of m has k bytes of value k.
+pad-bytes : (m : List ℕ) (j : ℕ) → length m ≤ j → j < length (pad m) →
+    get_or (pad m) j 0 ≡ 16 - length m % 16
+pad-bytes m j above below =
+    let k : ℕ = 16 - length m % 16 in
+      get_or-append_right m (replicate k k) 0 j above
+        ∙ get_or-replicate k 0 {i = j - length m} k (omega (above, below, length-append m (replicate k k), length-replicate k k))
+
+-- No byte of the last k is other than k.
+none-bad : (m : List ℕ) (i : ℕ) → i ≤ 16 → 16 ≤ length (pad m) →
+    pad_bad (16 - length m % 16) (last_block (pad m)) i ≡ false
+none-bad m zero le big = refl
+none-bad m (suc i) le big =
+    let k : ℕ = 16 - length m % 16 in
+    let L : ℕ = length (pad m) in
+    let lengthP : L ≡ length m + k = length-append m (replicate k k) ∙ ap (λ r. length m + r) (length-replicate k k) in
+    let before : pad_bad k (last_block (pad m)) i ≡ false = none-bad m i (omega le) big in
+    let here : (leb 16 (i + k) && not (eqb (get_or (last_block (pad m)) i 0) k)) ≡ false =
+      let cases : (16 ≤ i + k) ⊎ (i + k < 16) = omega in
+        elim cases [
+          | inl hi ↦
+              let byte : get_or (last_block (pad m)) i 0 ≡ k =
+                get_or-take 16 (drop (L - 16) (pad m)) i 0 (omega le) ∙ get_or-drop (L - 16) (pad m) i 0
+                  ∙ pad-bytes m (L - 16 + i) (omega (lengthP, hi)) (omega (le, big)) in
+                grind_qf (byte, hi)
+          | inr lo ↦ grind_qf lo
+        ] in
+      grind_qf (before, here)
+
+pub decrypt-encrypt-padded : (key iv m : List ℕ) → Key key → Block iv → Bytes m →
+    let n : ℕ = length m / 16 + 1 in
+    let C : List ℕ = chain (encrypt key) iv n (pad m) in
+    let P : List ℕ = unchain (decrypt key) iv (length C / 16) C in
+      (length C ≡ 16 * n) × (P ≡ pad m) × (well_padded P ≡ true) × (take (length C - pad_len P) P ≡ m)
+decrypt-encrypt-padded key iv m k b bytes =
+    let n : ℕ = length m / 16 + 1 in
+    let K : ℕ = 16 - length m % 16 in
+    let M : List ℕ = pad m in
+    let lengthM : length M ≡ length m + K = length-append m (replicate K K) ∙ ap (λ r. length m + r) (length-replicate K K) in
+    let blocks : length M ≡ 16 * n = lengthM ∙ omega in
+    let bytesM : Bytes M = append-bytes m (replicate K K) bytes (replicate-bytes K K omega) in
+    let uc = unchain-chain key iv M n k b bytesM (omega blocks) in
+    let C : List ℕ = chain (encrypt key) iv n M in
+    let nIs : length C / 16 ≡ n = omega uc.1 in
+    let opened : unchain (decrypt key) iv (length C / 16) C ≡ M =
+      ap (λ j. unchain (decrypt key) iv j C) nIs ∙ uc.0 ∙ take_of_length-le M {i = 16 * n} (omega blocks) in
+    let L : ℕ = length M in
+    let kIs : pad_len M ≡ K =
+      get_or-take 16 (drop (L - 16) M) 15 0 omega ∙ get_or-drop (L - 16) M 15 0
+        ∙ pad-bytes m (L - 16 + 15) (omega (lengthM, blocks)) (omega blocks) in
+    let good : well_padded M ≡ true =
+      ap (λ kk. leb 16 L && (ltb 0 kk && (leb kk 16 && not (pad_bad kk (last_block M) 16)))) kIs
+        ∙ (let big : 16 ≤ L = omega blocks in
+           let none : pad_bad K (last_block M) 16 ≡ false = none-bad m 16 omega big in
+             grind_qf (none, big)) in
+    let cut : length C - pad_len M ≡ length m = omega (uc.1, kIs, lengthM, blocks) in
+      ( uc.1, opened, ap well_padded opened ∙ good
+      , ap (λ p. take (length C - pad_len p) p) opened ∙ ap (λ j. take j M) cut ∙ take_left m (replicate K K) )

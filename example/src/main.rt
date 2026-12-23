@@ -1,0 +1,95 @@
+// Copyright 2026 The aes-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Encrypts with AES one block at a time, in counter mode and in cipher block chaining, checks the results against
+//! FIPS 197 and NIST SP 800-38A, and proves something about a function that pads, encrypts and decrypts.
+
+#![targets("x86_64-linux")]
+
+use aes::{Aes128, Aes256, BlockDecrypt, BlockEncrypt};
+use cbc::{Decryptor, Encryptor, UnpadError};
+use ctr::Ctr128BE;
+
+/// Pads `msg`, encrypts it in CBC mode, and decrypts it again. The contract says that this always gives `msg` back,
+/// whatever the key, the first block and the text: the theorem `decrypt-encrypt-padded` of cbc's `specs/Lemmas`.
+#[total]
+pub fn round_trip(key: &[u8; 16], iv: &[u8; 16], msg: &[u8]) -> Result<Vec<u8>, UnpadError>
+    ensures { result ≡ Ok msg.now }
+{
+    let cipher = Aes128::new(key);
+    let sealed = Encryptor::inner_iv_init(cipher, iv).encrypt_padded_vec(msg);
+    Decryptor::inner_iv_init(cipher, iv).decrypt_padded_vec(sealed.as_slice())
+}
+
+#[unconfined]
+fn main() {
+    // FIPS 197, Appendix C.1 and C.3.
+    let key = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    ];
+    let plain = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+    ];
+    let aes128 = Aes128::new_from_slice(&key[..16]).unwrap();
+    let mut block = plain;
+    aes128.encrypt_block(&mut block);
+    assert!(block == [
+        0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a,
+    ]);
+    aes128.decrypt_block(&mut block);
+    assert!(block == plain);
+    let aes256 = Aes256::new(&key);
+    let mut block = plain;
+    aes256.encrypt_block(&mut block);
+    assert!(block == [
+        0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89,
+    ]);
+    println!("FIPS 197: AES-128 and AES-256 agree");
+
+    // NIST SP 800-38A, F.5.1 (CTR) and F.2.1 (CBC), first block.
+    let nist = [
+        0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c,
+    ];
+    let text = [
+        0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a,
+    ];
+    let counter = [
+        0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+    ];
+    let mut ctr = Ctr128BE::<Aes128>::inner_iv_init(Aes128::new(&nist), &counter);
+    let mut data = text;
+    // Two pieces of any lengths give what one does.
+    ctr.try_apply_keystream(&mut data[..5]).unwrap();
+    ctr.try_apply_keystream(&mut data[5..]).unwrap();
+    assert!(data == [
+        0x87, 0x4d, 0x61, 0x91, 0xb6, 0x20, 0xe3, 0x26, 0x1b, 0xef, 0x68, 0x64, 0x99, 0x0d, 0xb6, 0xce,
+    ]);
+    ctr.try_seek(0).unwrap();
+    ctr.try_apply_keystream(&mut data).unwrap();
+    assert!(data == text);
+    println!("SP 800-38A: CTR agrees, in pieces, and seeks back");
+
+    let iv = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+    let mut encryptor = Encryptor::inner_iv_init(Aes128::new(&nist), &iv);
+    let mut first = text;
+    encryptor.encrypt_block(&mut first);
+    assert!(first == [
+        0x76, 0x49, 0xab, 0xac, 0x81, 0x19, 0xb2, 0x46, 0xce, 0xe9, 0x8e, 0x9b, 0x12, 0xe9, 0x19, 0x7d,
+    ]);
+    println!("SP 800-38A: CBC agrees");
+
+    let msg = b"attack at dawn";
+    match round_trip(&nist, &iv, msg) {
+        Ok(back) => println!("round trip: {} bytes back", back.len()),
+        Err(_) => println!("round trip: padding error"),
+    }
+    // A changed last byte spoils the padding. A program must not tell anyone outside which of its checks failed.
+    let mut sealed = Encryptor::inner_iv_init(Aes128::new(&nist), &iv).encrypt_padded_vec(msg);
+    if let Some(last) = sealed.last_mut() {
+        *last ^= 1;
+    }
+    let bad = Decryptor::inner_iv_init(Aes128::new(&nist), &iv).decrypt_padded_vec(sealed.as_slice());
+    assert!(bad.is_err());
+    println!("a changed byte: rejected");
+}

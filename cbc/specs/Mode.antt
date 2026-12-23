@@ -1,0 +1,59 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Cipher block chaining, as NIST SP 800-38A section 6.2 defines it, and the padding of PKCS #7 (RFC 5652 section
+-- 6.3) for blocks of 16 bytes, as the Rust crate `block-padding` 0.4 checks it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.aes_core.specs.Fips use sum
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, replicate, take
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌
+
+-- n blocks of X, chained: each one is added to the cipher block before it, or to iv at first, and then encrypted.
+abbrev pub chain : (List ℕ → List ℕ) → List ℕ → ℕ → List ℕ → List ℕ
+chain E iv zero X = []
+chain E iv (suc n) X = E (sum (take 16 X) iv) ++ chain E (E (sum (take 16 X) iv)) n (drop 16 X)
+
+-- The last cipher block that `chain` makes, or iv if none: what the next block is added to.
+abbrev pub chained : (List ℕ → List ℕ) → List ℕ → ℕ → List ℕ → List ℕ
+chained E iv zero X = iv
+chained E iv (suc n) X = chained E (E (sum (take 16 X) iv)) n (drop 16 X)
+
+-- n blocks of Y, unchained: each one is decrypted, then the block before it, or iv at first, is added.
+abbrev pub unchain : (List ℕ → List ℕ) → List ℕ → ℕ → List ℕ → List ℕ
+unchain D iv zero Y = []
+unchain D iv (suc n) Y = sum (D (take 16 Y)) iv ++ unchain D (take 16 Y) n (drop 16 Y)
+
+-- The last block of the n that `unchain` reads, or iv if none.
+abbrev pub unchained : List ℕ → ℕ → List ℕ → List ℕ
+unchained iv zero Y = iv
+unchained iv (suc n) Y = unchained (take 16 Y) n (drop 16 Y)
+
+-- PKCS #7: k bytes of value k, where k from 1 to 16 makes the length a multiple of 16.
+abbrev pub pad : List ℕ → List ℕ
+pad m = m ++ replicate (16 - length m % 16) (16 - length m % 16)
+
+-- The length of a padded text of n bytes.
+abbrev pub padded_length : ℕ → ℕ
+padded_length n = 16 * (n / 16 + 1)
+
+-- The last 16 bytes.
+abbrev pub last_block : List ℕ → List ℕ
+last_block P = take 16 (drop (length P - 16) P)
+
+-- The value of the last byte: how many bytes of padding the text claims.
+abbrev pub pad_len : List ℕ → ℕ
+pad_len P = get_or (last_block P) 15 0
+
+-- Whether one of the first i bytes of block B is among the last k, and is not k.
+abbrev pub pad_bad : ℕ → List ℕ → ℕ → Bool
+pad_bad k B zero = false
+pad_bad k B (suc i) = pad_bad k B i || (leb 16 (i + k) && not (eqb (get_or B i 0) k))
+
+-- Whether P has a block or more, and ends in k bytes of value k, with k from 1 to 16.
+abbrev pub well_padded : List ℕ → Bool
+well_padded P =
+    leb 16 (length P)
+      && (ltb 0 (pad_len P) && (leb (pad_len P) 16 && not (pad_bad (pad_len P) (last_block P) 16)))

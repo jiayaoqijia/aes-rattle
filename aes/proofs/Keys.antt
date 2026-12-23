@@ -1,0 +1,17 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod Keys ⦃this_target : ThisTarget⦄ where
+
+from Rattle.aes.crate.needs use keys-impl-Keys-new-prove-goal
+from native.List use take, take_left
+from std.List use ◌++◌
+from std.Path use ap, ◌∙◌
+
+pub keys-impl-Keys-new-prove {𝓁} : keys-impl-Keys-new-prove-goal {𝓁}
+keys-impl-Keys-new-prove known =
+    ap (take known.len-len.result)
+      (known.split_at_mut.ensures.writes_back ∙ ap (λ l. l ++ known.split_at_mut.result.1.new) (known.end-value.0 ∙ known.copy_from_slice.ensures.value))
+    ∙ ap (λ k. take k (known.args.user.now ++ known.split_at_mut.result.1.new)) known.len-len.ensures.value
+    ∙ take_left known.args.user.now known.split_at_mut.result.1.new

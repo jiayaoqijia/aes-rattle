@@ -1,0 +1,974 @@
+// Copyright 2026 The aes-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The expanded keys, and the nine cipher types. Each type is a key of one size; contracts see it as that key.
+
+ghost { from Rattle.aes_core.specs use Block, Holds, decrypt, encrypt };
+ghost { from Rattle.aes_sixteen.specs use HoldsPlanes, block_of };
+ghost { from native.List use drop, take };
+ghost { from std.List use map };
+
+use crate::{BlockDecrypt, BlockEncrypt, InvalidLength, NotEqualError};
+use aes_core::{AES_KEY, AES_decrypt, AES_set_encrypt_key};
+use aes_sixteen::{AES_PLANES, AES_encrypt16};
+use core::slice::{chunk_at_mut, copy_chunk_at};
+use std::fmt;
+use std::marker::Model;
+
+/// A key, its schedule for one block at a time, and the same bit by bit for 16 blocks. Contracts see the key.
+#[derive(Clone, Copy)]
+pub struct Keys {
+    key: AES_KEY,
+    planes: AES_PLANES,
+    secret: [u8; 32],
+    len: usize,
+    ghost sized: { (len ≡ 16) ⊎ (len ≡ 24) ⊎ (len ≡ 32) },
+    ghost holds: { Holds (take len secret) key.rd_key key.rounds },
+    ghost planed: { HoldsPlanes (take len secret) planes.keys planes.rounds },
+}
+
+impl Model for Keys {
+    ghost Value = { List ℕ };
+    ghost Keys = { λ key planes secret len. take len secret };
+    ghost any = { [] };
+}
+
+impl Keys {
+    /// Expands a key of 16, 24 or 32 bytes.
+    fn new(user: &[u8]) -> Keys
+        requires { (length user.now ≡ 16) ⊎ (length user.now ≡ 24) ⊎ (length user.now ≡ 32) }
+        ensures { result ≡ user.now }
+    {
+        let len = user.len();
+        let mut key = AES_KEY::new();
+        let _ = AES_set_encrypt_key(user, 8 * len, &mut key);
+        let planes = AES_PLANES::new(&key);
+        let mut secret = [0u8; 32];
+        secret.split_at_mut(len).0.copy_from_slice(user);
+        prove! { take len secret ≡ user.now };
+        Keys { key, planes, secret, len }
+    }
+
+    /// Encrypts one block by the code for 16, beside 15 blocks of zeros, which is faster than the code for one.
+    fn encrypt_block(&self, block: &mut [u8; 16])
+        ensures { block.new ≡ encrypt self.now block.old }
+    {
+        let mut packed = [0u8; 256];
+        *chunk_at_mut::<u8, 16>(packed.as_mut_slice(), 0) = *block;
+        let ks = AES_encrypt16(&packed, &self.planes);
+        *block = copy_chunk_at::<u8, 16>(ks.as_slice(), 0);
+    }
+
+    fn decrypt_block(&self, block: &mut [u8; 16])
+        ensures { block.new ≡ decrypt self.now block.old }
+        ensures undoes { (p : List ℕ) → Block p → block.old ≡ encrypt self.now p → block.new ≡ p }
+    {
+        let out = AES_decrypt(&*block, &self.key);
+        *block = out;
+    }
+
+    fn encrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16])
+        ensures { out.new ≡ encrypt self.now inp.now }
+    {
+        *out = *inp;
+        self.encrypt_block(out);
+    }
+
+    fn decrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16])
+        ensures { out.new ≡ decrypt self.now inp.now }
+        ensures undoes { (p : List ℕ) → Block p → inp.now ≡ encrypt self.now p → out.new ≡ p }
+    {
+        *out = AES_decrypt(inp, &self.key);
+    }
+
+    /// Encrypts 16 blocks all at once, bit by bit in vectors.
+    fn encrypt_group(&self, group: &mut [[u8; 16]; 16])
+        ensures { group.new ≡ map (encrypt self.now) group.old }
+    {
+        let mut packed = [0u8; 256];
+        let mut k: usize = 0;
+        'pack: while k < 16 {
+            *chunk_at_mut::<u8, 16>(packed.as_mut_slice(), 16 * k) = group[k];
+            k += 1;
+        }
+        let ks = AES_encrypt16(&packed, &self.planes);
+        let mut k: usize = 0;
+        'unpack: while k < 16 {
+            group[k] = copy_chunk_at::<u8, 16>(ks.as_slice(), 16 * k);
+            k += 1;
+        }
+    }
+
+    fn encrypt_blocks(&self, blocks: &mut [[u8; 16]])
+        ensures { blocks.new ≡ map (encrypt self.now) blocks.old }
+    {
+        let n = blocks.len();
+        let mut i: usize = 0;
+        'groups: while n - i >= 16 {
+            self.encrypt_group(chunk_at_mut::<[u8; 16], 16>(blocks, i));
+            i += 16;
+        }
+        'blocks: while i < n {
+            let mut block = blocks[i];
+            self.encrypt_block(&mut block);
+            blocks[i] = block;
+            i += 1;
+        }
+    }
+
+    fn decrypt_blocks(&self, blocks: &mut [[u8; 16]])
+        ensures { blocks.new ≡ map (decrypt self.now) blocks.old }
+    {
+        let n = blocks.len();
+        let mut i: usize = 0;
+        'blocks: while i < n {
+            let out = AES_decrypt(&blocks[i], &self.key);
+            blocks[i] = out;
+            i += 1;
+        }
+    }
+
+    fn encrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError>
+        ensures {
+            cond (eqb (length inp.now) (length out.old))
+              ((result ≡ Ok tt) × (out.new ≡ map (encrypt self.now) inp.now))
+              ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (out.new ≡ out.old))
+        }
+    {
+        if inp.len() != out.len() {
+            return Err(NotEqualError);
+        }
+        out.copy_from_slice(inp);
+        self.encrypt_blocks(out);
+        Ok(())
+    }
+
+    fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError>
+        ensures {
+            cond (eqb (length inp.now) (length out.old))
+              ((result ≡ Ok tt) × (out.new ≡ map (decrypt self.now) inp.now))
+              ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (out.new ≡ out.old))
+        }
+    {
+        let n = inp.len();
+        if n != out.len() {
+            return Err(NotEqualError);
+        }
+        let mut i: usize = 0;
+        'blocks: while i < n {
+            out[i] = AES_decrypt(&inp[i], &self.key);
+            i += 1;
+        }
+        Ok(())
+    }
+
+    fn encrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256]
+        ensures { (j : ℕ) → j < 16 → block_of result j ≡ encrypt self.now (block_of blocks.now j) }
+    {
+        AES_encrypt16(blocks, &self.planes)
+    }
+}
+
+/// AES-128, which encrypts and decrypts.
+#[derive(Clone, Copy)]
+pub struct Aes128 {
+    keys: Keys,
+    ghost size: { length keys ≡ 16 },
+}
+
+impl Model for Aes128 {
+    ghost Value = { List ℕ };
+    ghost Aes128 = { λ keys. keys };
+    ghost any = { [] };
+}
+
+impl Aes128 {
+    /// The cipher of a key of 16 bytes.
+    pub fn new(key: &[u8; 16]) -> Aes128
+        ensures { result ≡ key.now }
+    {
+        Aes128 { keys: Keys::new(key.as_slice()) }
+    }
+
+    /// The cipher of a key that has to be 16 bytes long, or else `InvalidLength`.
+    pub fn new_from_slice(key: &[u8]) -> Result<Aes128, InvalidLength>
+        ensures { cond (eqb (length key.now) 16) (result ≡ Ok key.now) (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) }
+    {
+        if key.len() != 16 {
+            return Err(InvalidLength);
+        }
+        Ok(Aes128 { keys: Keys::new(key) })
+    }
+
+    /// The length of a key, in bytes.
+    pub fn key_size() -> usize
+        ensures { result ≡ 16 }
+    {
+        16
+    }
+
+    /// The length of a block, in bytes.
+    pub fn block_size() -> usize
+        ensures { result ≡ 16 }
+    {
+        16
+    }
+}
+
+impl fmt::Debug for Aes128 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Aes128 { .. }")
+    }
+}
+
+impl BlockEncrypt for Aes128 {
+    ghost key = { λ it. it };
+
+    fn encrypt_block(&self, block: &mut [u8; 16]) {
+        self.keys.encrypt_block(block)
+    }
+
+    fn encrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16]) {
+        self.keys.encrypt_block_b2b(inp, out)
+    }
+
+    fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        self.keys.encrypt_blocks(blocks)
+    }
+
+    fn encrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
+        self.keys.encrypt_blocks_b2b(inp, out)
+    }
+
+    fn encrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256] {
+        self.keys.encrypt_sixteen(blocks)
+    }
+}
+
+impl BlockDecrypt for Aes128 {
+    ghost key = { λ it. it };
+
+    fn decrypt_block(&self, block: &mut [u8; 16]) {
+        self.keys.decrypt_block(block)
+    }
+
+    fn decrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16]) {
+        self.keys.decrypt_block_b2b(inp, out)
+    }
+
+    fn decrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        self.keys.decrypt_blocks(blocks)
+    }
+
+    fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
+        self.keys.decrypt_blocks_b2b(inp, out)
+    }
+}
+
+impl From<&Aes128Enc> for Aes128 {
+    fn from(enc: &Aes128Enc) -> Aes128 {
+        Aes128 { keys: enc.keys }
+    }
+}
+
+impl From<Aes128Enc> for Aes128 {
+    fn from(enc: Aes128Enc) -> Aes128 {
+        Aes128 { keys: enc.keys }
+    }
+}
+
+/// AES-128, which only encrypts.
+#[derive(Clone, Copy)]
+pub struct Aes128Enc {
+    keys: Keys,
+    ghost size: { length keys ≡ 16 },
+}
+
+impl Model for Aes128Enc {
+    ghost Value = { List ℕ };
+    ghost Aes128Enc = { λ keys. keys };
+    ghost any = { [] };
+}
+
+impl Aes128Enc {
+    /// The cipher of a key of 16 bytes.
+    pub fn new(key: &[u8; 16]) -> Aes128Enc
+        ensures { result ≡ key.now }
+    {
+        Aes128Enc { keys: Keys::new(key.as_slice()) }
+    }
+
+    /// The cipher of a key that has to be 16 bytes long, or else `InvalidLength`.
+    pub fn new_from_slice(key: &[u8]) -> Result<Aes128Enc, InvalidLength>
+        ensures { cond (eqb (length key.now) 16) (result ≡ Ok key.now) (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) }
+    {
+        if key.len() != 16 {
+            return Err(InvalidLength);
+        }
+        Ok(Aes128Enc { keys: Keys::new(key) })
+    }
+
+    /// The length of a key, in bytes.
+    pub fn key_size() -> usize
+        ensures { result ≡ 16 }
+    {
+        16
+    }
+
+    /// The length of a block, in bytes.
+    pub fn block_size() -> usize
+        ensures { result ≡ 16 }
+    {
+        16
+    }
+}
+
+impl fmt::Debug for Aes128Enc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Aes128Enc { .. }")
+    }
+}
+
+impl BlockEncrypt for Aes128Enc {
+    ghost key = { λ it. it };
+
+    fn encrypt_block(&self, block: &mut [u8; 16]) {
+        self.keys.encrypt_block(block)
+    }
+
+    fn encrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16]) {
+        self.keys.encrypt_block_b2b(inp, out)
+    }
+
+    fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        self.keys.encrypt_blocks(blocks)
+    }
+
+    fn encrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
+        self.keys.encrypt_blocks_b2b(inp, out)
+    }
+
+    fn encrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256] {
+        self.keys.encrypt_sixteen(blocks)
+    }
+}
+
+/// AES-128, which only decrypts.
+#[derive(Clone, Copy)]
+pub struct Aes128Dec {
+    keys: Keys,
+    ghost size: { length keys ≡ 16 },
+}
+
+impl Model for Aes128Dec {
+    ghost Value = { List ℕ };
+    ghost Aes128Dec = { λ keys. keys };
+    ghost any = { [] };
+}
+
+impl Aes128Dec {
+    /// The cipher of a key of 16 bytes.
+    pub fn new(key: &[u8; 16]) -> Aes128Dec
+        ensures { result ≡ key.now }
+    {
+        Aes128Dec { keys: Keys::new(key.as_slice()) }
+    }
+
+    /// The cipher of a key that has to be 16 bytes long, or else `InvalidLength`.
+    pub fn new_from_slice(key: &[u8]) -> Result<Aes128Dec, InvalidLength>
+        ensures { cond (eqb (length key.now) 16) (result ≡ Ok key.now) (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) }
+    {
+        if key.len() != 16 {
+            return Err(InvalidLength);
+        }
+        Ok(Aes128Dec { keys: Keys::new(key) })
+    }
+
+    /// The length of a key, in bytes.
+    pub fn key_size() -> usize
+        ensures { result ≡ 16 }
+    {
+        16
+    }
+
+    /// The length of a block, in bytes.
+    pub fn block_size() -> usize
+        ensures { result ≡ 16 }
+    {
+        16
+    }
+}
+
+impl fmt::Debug for Aes128Dec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Aes128Dec { .. }")
+    }
+}
+
+impl BlockDecrypt for Aes128Dec {
+    ghost key = { λ it. it };
+
+    fn decrypt_block(&self, block: &mut [u8; 16]) {
+        self.keys.decrypt_block(block)
+    }
+
+    fn decrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16]) {
+        self.keys.decrypt_block_b2b(inp, out)
+    }
+
+    fn decrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        self.keys.decrypt_blocks(blocks)
+    }
+
+    fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
+        self.keys.decrypt_blocks_b2b(inp, out)
+    }
+}
+
+impl From<&Aes128Enc> for Aes128Dec {
+    fn from(enc: &Aes128Enc) -> Aes128Dec {
+        Aes128Dec { keys: enc.keys }
+    }
+}
+
+impl From<Aes128Enc> for Aes128Dec {
+    fn from(enc: Aes128Enc) -> Aes128Dec {
+        Aes128Dec { keys: enc.keys }
+    }
+}
+
+/// AES-192, which encrypts and decrypts.
+#[derive(Clone, Copy)]
+pub struct Aes192 {
+    keys: Keys,
+    ghost size: { length keys ≡ 24 },
+}
+
+impl Model for Aes192 {
+    ghost Value = { List ℕ };
+    ghost Aes192 = { λ keys. keys };
+    ghost any = { [] };
+}
+
+impl Aes192 {
+    /// The cipher of a key of 24 bytes.
+    pub fn new(key: &[u8; 24]) -> Aes192
+        ensures { result ≡ key.now }
+    {
+        Aes192 { keys: Keys::new(key.as_slice()) }
+    }
+
+    /// The cipher of a key that has to be 24 bytes long, or else `InvalidLength`.
+    pub fn new_from_slice(key: &[u8]) -> Result<Aes192, InvalidLength>
+        ensures { cond (eqb (length key.now) 24) (result ≡ Ok key.now) (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) }
+    {
+        if key.len() != 24 {
+            return Err(InvalidLength);
+        }
+        Ok(Aes192 { keys: Keys::new(key) })
+    }
+
+    /// The length of a key, in bytes.
+    pub fn key_size() -> usize
+        ensures { result ≡ 24 }
+    {
+        24
+    }
+
+    /// The length of a block, in bytes.
+    pub fn block_size() -> usize
+        ensures { result ≡ 16 }
+    {
+        16
+    }
+}
+
+impl fmt::Debug for Aes192 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Aes192 { .. }")
+    }
+}
+
+impl BlockEncrypt for Aes192 {
+    ghost key = { λ it. it };
+
+    fn encrypt_block(&self, block: &mut [u8; 16]) {
+        self.keys.encrypt_block(block)
+    }
+
+    fn encrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16]) {
+        self.keys.encrypt_block_b2b(inp, out)
+    }
+
+    fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        self.keys.encrypt_blocks(blocks)
+    }
+
+    fn encrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
+        self.keys.encrypt_blocks_b2b(inp, out)
+    }
+
+    fn encrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256] {
+        self.keys.encrypt_sixteen(blocks)
+    }
+}
+
+impl BlockDecrypt for Aes192 {
+    ghost key = { λ it. it };
+
+    fn decrypt_block(&self, block: &mut [u8; 16]) {
+        self.keys.decrypt_block(block)
+    }
+
+    fn decrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16]) {
+        self.keys.decrypt_block_b2b(inp, out)
+    }
+
+    fn decrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        self.keys.decrypt_blocks(blocks)
+    }
+
+    fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
+        self.keys.decrypt_blocks_b2b(inp, out)
+    }
+}
+
+impl From<&Aes192Enc> for Aes192 {
+    fn from(enc: &Aes192Enc) -> Aes192 {
+        Aes192 { keys: enc.keys }
+    }
+}
+
+impl From<Aes192Enc> for Aes192 {
+    fn from(enc: Aes192Enc) -> Aes192 {
+        Aes192 { keys: enc.keys }
+    }
+}
+
+/// AES-192, which only encrypts.
+#[derive(Clone, Copy)]
+pub struct Aes192Enc {
+    keys: Keys,
+    ghost size: { length keys ≡ 24 },
+}
+
+impl Model for Aes192Enc {
+    ghost Value = { List ℕ };
+    ghost Aes192Enc = { λ keys. keys };
+    ghost any = { [] };
+}
+
+impl Aes192Enc {
+    /// The cipher of a key of 24 bytes.
+    pub fn new(key: &[u8; 24]) -> Aes192Enc
+        ensures { result ≡ key.now }
+    {
+        Aes192Enc { keys: Keys::new(key.as_slice()) }
+    }
+
+    /// The cipher of a key that has to be 24 bytes long, or else `InvalidLength`.
+    pub fn new_from_slice(key: &[u8]) -> Result<Aes192Enc, InvalidLength>
+        ensures { cond (eqb (length key.now) 24) (result ≡ Ok key.now) (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) }
+    {
+        if key.len() != 24 {
+            return Err(InvalidLength);
+        }
+        Ok(Aes192Enc { keys: Keys::new(key) })
+    }
+
+    /// The length of a key, in bytes.
+    pub fn key_size() -> usize
+        ensures { result ≡ 24 }
+    {
+        24
+    }
+
+    /// The length of a block, in bytes.
+    pub fn block_size() -> usize
+        ensures { result ≡ 16 }
+    {
+        16
+    }
+}
+
+impl fmt::Debug for Aes192Enc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Aes192Enc { .. }")
+    }
+}
+
+impl BlockEncrypt for Aes192Enc {
+    ghost key = { λ it. it };
+
+    fn encrypt_block(&self, block: &mut [u8; 16]) {
+        self.keys.encrypt_block(block)
+    }
+
+    fn encrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16]) {
+        self.keys.encrypt_block_b2b(inp, out)
+    }
+
+    fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        self.keys.encrypt_blocks(blocks)
+    }
+
+    fn encrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
+        self.keys.encrypt_blocks_b2b(inp, out)
+    }
+
+    fn encrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256] {
+        self.keys.encrypt_sixteen(blocks)
+    }
+}
+
+/// AES-192, which only decrypts.
+#[derive(Clone, Copy)]
+pub struct Aes192Dec {
+    keys: Keys,
+    ghost size: { length keys ≡ 24 },
+}
+
+impl Model for Aes192Dec {
+    ghost Value = { List ℕ };
+    ghost Aes192Dec = { λ keys. keys };
+    ghost any = { [] };
+}
+
+impl Aes192Dec {
+    /// The cipher of a key of 24 bytes.
+    pub fn new(key: &[u8; 24]) -> Aes192Dec
+        ensures { result ≡ key.now }
+    {
+        Aes192Dec { keys: Keys::new(key.as_slice()) }
+    }
+
+    /// The cipher of a key that has to be 24 bytes long, or else `InvalidLength`.
+    pub fn new_from_slice(key: &[u8]) -> Result<Aes192Dec, InvalidLength>
+        ensures { cond (eqb (length key.now) 24) (result ≡ Ok key.now) (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) }
+    {
+        if key.len() != 24 {
+            return Err(InvalidLength);
+        }
+        Ok(Aes192Dec { keys: Keys::new(key) })
+    }
+
+    /// The length of a key, in bytes.
+    pub fn key_size() -> usize
+        ensures { result ≡ 24 }
+    {
+        24
+    }
+
+    /// The length of a block, in bytes.
+    pub fn block_size() -> usize
+        ensures { result ≡ 16 }
+    {
+        16
+    }
+}
+
+impl fmt::Debug for Aes192Dec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Aes192Dec { .. }")
+    }
+}
+
+impl BlockDecrypt for Aes192Dec {
+    ghost key = { λ it. it };
+
+    fn decrypt_block(&self, block: &mut [u8; 16]) {
+        self.keys.decrypt_block(block)
+    }
+
+    fn decrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16]) {
+        self.keys.decrypt_block_b2b(inp, out)
+    }
+
+    fn decrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        self.keys.decrypt_blocks(blocks)
+    }
+
+    fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
+        self.keys.decrypt_blocks_b2b(inp, out)
+    }
+}
+
+impl From<&Aes192Enc> for Aes192Dec {
+    fn from(enc: &Aes192Enc) -> Aes192Dec {
+        Aes192Dec { keys: enc.keys }
+    }
+}
+
+impl From<Aes192Enc> for Aes192Dec {
+    fn from(enc: Aes192Enc) -> Aes192Dec {
+        Aes192Dec { keys: enc.keys }
+    }
+}
+
+/// AES-256, which encrypts and decrypts.
+#[derive(Clone, Copy)]
+pub struct Aes256 {
+    keys: Keys,
+    ghost size: { length keys ≡ 32 },
+}
+
+impl Model for Aes256 {
+    ghost Value = { List ℕ };
+    ghost Aes256 = { λ keys. keys };
+    ghost any = { [] };
+}
+
+impl Aes256 {
+    /// The cipher of a key of 32 bytes.
+    pub fn new(key: &[u8; 32]) -> Aes256
+        ensures { result ≡ key.now }
+    {
+        Aes256 { keys: Keys::new(key.as_slice()) }
+    }
+
+    /// The cipher of a key that has to be 32 bytes long, or else `InvalidLength`.
+    pub fn new_from_slice(key: &[u8]) -> Result<Aes256, InvalidLength>
+        ensures { cond (eqb (length key.now) 32) (result ≡ Ok key.now) (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) }
+    {
+        if key.len() != 32 {
+            return Err(InvalidLength);
+        }
+        Ok(Aes256 { keys: Keys::new(key) })
+    }
+
+    /// The length of a key, in bytes.
+    pub fn key_size() -> usize
+        ensures { result ≡ 32 }
+    {
+        32
+    }
+
+    /// The length of a block, in bytes.
+    pub fn block_size() -> usize
+        ensures { result ≡ 16 }
+    {
+        16
+    }
+}
+
+impl fmt::Debug for Aes256 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Aes256 { .. }")
+    }
+}
+
+impl BlockEncrypt for Aes256 {
+    ghost key = { λ it. it };
+
+    fn encrypt_block(&self, block: &mut [u8; 16]) {
+        self.keys.encrypt_block(block)
+    }
+
+    fn encrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16]) {
+        self.keys.encrypt_block_b2b(inp, out)
+    }
+
+    fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        self.keys.encrypt_blocks(blocks)
+    }
+
+    fn encrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
+        self.keys.encrypt_blocks_b2b(inp, out)
+    }
+
+    fn encrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256] {
+        self.keys.encrypt_sixteen(blocks)
+    }
+}
+
+impl BlockDecrypt for Aes256 {
+    ghost key = { λ it. it };
+
+    fn decrypt_block(&self, block: &mut [u8; 16]) {
+        self.keys.decrypt_block(block)
+    }
+
+    fn decrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16]) {
+        self.keys.decrypt_block_b2b(inp, out)
+    }
+
+    fn decrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        self.keys.decrypt_blocks(blocks)
+    }
+
+    fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
+        self.keys.decrypt_blocks_b2b(inp, out)
+    }
+}
+
+impl From<&Aes256Enc> for Aes256 {
+    fn from(enc: &Aes256Enc) -> Aes256 {
+        Aes256 { keys: enc.keys }
+    }
+}
+
+impl From<Aes256Enc> for Aes256 {
+    fn from(enc: Aes256Enc) -> Aes256 {
+        Aes256 { keys: enc.keys }
+    }
+}
+
+/// AES-256, which only encrypts.
+#[derive(Clone, Copy)]
+pub struct Aes256Enc {
+    keys: Keys,
+    ghost size: { length keys ≡ 32 },
+}
+
+impl Model for Aes256Enc {
+    ghost Value = { List ℕ };
+    ghost Aes256Enc = { λ keys. keys };
+    ghost any = { [] };
+}
+
+impl Aes256Enc {
+    /// The cipher of a key of 32 bytes.
+    pub fn new(key: &[u8; 32]) -> Aes256Enc
+        ensures { result ≡ key.now }
+    {
+        Aes256Enc { keys: Keys::new(key.as_slice()) }
+    }
+
+    /// The cipher of a key that has to be 32 bytes long, or else `InvalidLength`.
+    pub fn new_from_slice(key: &[u8]) -> Result<Aes256Enc, InvalidLength>
+        ensures { cond (eqb (length key.now) 32) (result ≡ Ok key.now) (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) }
+    {
+        if key.len() != 32 {
+            return Err(InvalidLength);
+        }
+        Ok(Aes256Enc { keys: Keys::new(key) })
+    }
+
+    /// The length of a key, in bytes.
+    pub fn key_size() -> usize
+        ensures { result ≡ 32 }
+    {
+        32
+    }
+
+    /// The length of a block, in bytes.
+    pub fn block_size() -> usize
+        ensures { result ≡ 16 }
+    {
+        16
+    }
+}
+
+impl fmt::Debug for Aes256Enc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Aes256Enc { .. }")
+    }
+}
+
+impl BlockEncrypt for Aes256Enc {
+    ghost key = { λ it. it };
+
+    fn encrypt_block(&self, block: &mut [u8; 16]) {
+        self.keys.encrypt_block(block)
+    }
+
+    fn encrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16]) {
+        self.keys.encrypt_block_b2b(inp, out)
+    }
+
+    fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        self.keys.encrypt_blocks(blocks)
+    }
+
+    fn encrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
+        self.keys.encrypt_blocks_b2b(inp, out)
+    }
+
+    fn encrypt_sixteen(&self, blocks: &[u8; 256]) -> [u8; 256] {
+        self.keys.encrypt_sixteen(blocks)
+    }
+}
+
+/// AES-256, which only decrypts.
+#[derive(Clone, Copy)]
+pub struct Aes256Dec {
+    keys: Keys,
+    ghost size: { length keys ≡ 32 },
+}
+
+impl Model for Aes256Dec {
+    ghost Value = { List ℕ };
+    ghost Aes256Dec = { λ keys. keys };
+    ghost any = { [] };
+}
+
+impl Aes256Dec {
+    /// The cipher of a key of 32 bytes.
+    pub fn new(key: &[u8; 32]) -> Aes256Dec
+        ensures { result ≡ key.now }
+    {
+        Aes256Dec { keys: Keys::new(key.as_slice()) }
+    }
+
+    /// The cipher of a key that has to be 32 bytes long, or else `InvalidLength`.
+    pub fn new_from_slice(key: &[u8]) -> Result<Aes256Dec, InvalidLength>
+        ensures { cond (eqb (length key.now) 32) (result ≡ Ok key.now) (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) }
+    {
+        if key.len() != 32 {
+            return Err(InvalidLength);
+        }
+        Ok(Aes256Dec { keys: Keys::new(key) })
+    }
+
+    /// The length of a key, in bytes.
+    pub fn key_size() -> usize
+        ensures { result ≡ 32 }
+    {
+        32
+    }
+
+    /// The length of a block, in bytes.
+    pub fn block_size() -> usize
+        ensures { result ≡ 16 }
+    {
+        16
+    }
+}
+
+impl fmt::Debug for Aes256Dec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Aes256Dec { .. }")
+    }
+}
+
+impl BlockDecrypt for Aes256Dec {
+    ghost key = { λ it. it };
+
+    fn decrypt_block(&self, block: &mut [u8; 16]) {
+        self.keys.decrypt_block(block)
+    }
+
+    fn decrypt_block_b2b(&self, inp: &[u8; 16], out: &mut [u8; 16]) {
+        self.keys.decrypt_block_b2b(inp, out)
+    }
+
+    fn decrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        self.keys.decrypt_blocks(blocks)
+    }
+
+    fn decrypt_blocks_b2b(&self, inp: &[[u8; 16]], out: &mut [[u8; 16]]) -> Result<(), NotEqualError> {
+        self.keys.decrypt_blocks_b2b(inp, out)
+    }
+}
+
+impl From<&Aes256Enc> for Aes256Dec {
+    fn from(enc: &Aes256Enc) -> Aes256Dec {
+        Aes256Dec { keys: enc.keys }
+    }
+}
+
+impl From<Aes256Enc> for Aes256Dec {
+    fn from(enc: Aes256Enc) -> Aes256Dec {
+        Aes256Dec { keys: enc.keys }
+    }
+}

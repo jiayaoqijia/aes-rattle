@@ -1,0 +1,7 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a user of cipher block chaining may cite.
+
+pub mod RoundTrip
+pub from RoundTrip use Bytes, decrypt-encrypt-padded

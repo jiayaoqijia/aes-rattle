@@ -1,0 +1,334 @@
+// Copyright 2026 The aes-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Counter mode over any block cipher of this library, with the interface of the Rust crate `ctr` 0.10.
+//!
+//! A `Ctr<C, F>` is seen in contracts as its cipher, its first counter block and its position in the key stream, in
+//! bytes. Applying the key stream to a text adds the stream's next bytes to it, as `specs/Counter.antt` defines them, and
+//! moves the position on by the text's length. So a text may be cut into pieces of any lengths, and the result is the
+//! same. 16 blocks at a time are encrypted at once by the bit-sliced AES of `aes_sixteen`. No branch, early end or table
+//! lookup in this source depends on the key, the counter blocks or the text. Nothing is proved or measured about
+//! timing.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.aes_core.specs use encrypt, sum };
+ghost { from Rattle.aes_sixteen.specs use block_of };
+ghost { from native.List use drop, replicate, take };
+ghost { from native.Bool use leb, ltb };
+
+pub mod flavors;
+
+pub use crate::flavors::Flavor;
+
+use aes::BlockEncrypt;
+use aes_ctr::add;
+use core::slice::chunk_at_mut;
+use std::fmt;
+use std::marker::{Model, PhantomData};
+
+/// The error of a call that would go past the end of the key stream, or that has two buffers of different lengths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Drop)]
+pub struct StreamCipherError;
+
+impl fmt::Display for StreamCipherError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Loop Error")
+    }
+}
+
+impl std::error::Error for StreamCipherError {}
+
+/// The error of `try_current_pos` for a position that does not fit in a `u64`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Drop)]
+pub struct OverflowError;
+
+impl fmt::Display for OverflowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Overflow Error")
+    }
+}
+
+impl std::error::Error for OverflowError {}
+
+/// Counter mode: a cipher, a first counter block, and how far its key stream has been used.
+///
+/// `ctr` blocks of the stream have been made. The last `cached` bytes of the last one are in `buf`, not yet used.
+#[derive(Drop)]
+#[keyed_by(BlockEncrypt, Flavor)]
+pub struct Ctr<C: BlockEncrypt, F: Flavor> {
+    cipher: C,
+    first: [u8; 16],
+    ctr: u128,
+    buf: [u8; 16],
+    cached: usize,
+    flavor: PhantomData<F>,
+    ghost small: { cached < 16 },
+    ghost within: { ctr ≤ 2 ^ F-Flavor.bits - 1 },
+    ghost kept: {
+        0 < cached →
+          (1 ≤ ctr)
+          × (buf ≡ encrypt (C-BlockEncrypt.key cipher) (specs.counter F-Flavor.bits F-Flavor.big first (ctr - 1)))
+    },
+}
+
+impl<C: BlockEncrypt, F: Flavor> Model for Ctr<C, F> {
+    ghost Value = { C × List ℕ × ℕ };
+    ghost Ctr = { λ cipher first ctr buf cached flavor. (cipher, first, 16 * ctr - cached) };
+}
+
+impl<C: BlockEncrypt, F: Flavor> Clone for Ctr<C, F> {
+    fn clone(&self) -> Ctr<C, F> {
+        Ctr { cipher: self.cipher, first: self.first, ctr: self.ctr, buf: self.buf, cached: self.cached, flavor: PhantomData }
+    }
+}
+
+impl<C: BlockEncrypt, F: Flavor> fmt::Debug for Ctr<C, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Ctr { .. }")
+    }
+}
+
+/// Adds `ks` to the bytes of `buf` from `at` on.
+fn xor_at(buf: &mut [u8], at: usize, ks: &[u8])
+    requires { at + length ks.now ≤ length buf.old }
+    ensures {
+        buf.new ≡ take at buf.old ++ sum (take (length ks.now) (drop at buf.old)) ks.now ++ drop (at + length ks.now) buf.old
+    }
+{
+    let m = ks.len();
+    add(buf.split_at_mut(at).1.split_at_mut(m).0, ks);
+}
+
+/// Sets every byte of `buf` to zero.
+fn zeros(buf: &mut [u8])
+    ensures { buf.new ≡ replicate (length buf.old) 0 }
+{
+    let n = buf.len();
+    let mut i: usize = 0;
+    'zero: while i < n {
+        buf[i] = 0;
+        i += 1;
+    }
+}
+
+impl<C: BlockEncrypt, F: Flavor> Ctr<C, F> {
+    /// Counter mode with this cipher, from the start of the key stream that `iv` begins.
+    pub fn inner_iv_init(cipher: C, iv: &[u8; 16]) -> Ctr<C, F>
+        ensures { result ≡ (cipher, iv.now, 0) }
+    {
+        Ctr { cipher, first: *iv, ctr: 0, buf: [0; 16], cached: 0, flavor: PhantomData }
+    }
+
+    /// Whether `len` more bytes are in the key stream.
+    fn fits(&self, len: usize) -> bool
+        ensures { result ≡ specs.fits F-Flavor.bits self.now.2 len }
+    {
+        if len <= self.cached {
+            return true;
+        }
+        let rest = len - self.cached;
+        let need = (rest / 16) as u128 + if rest % 16 == 0 { 0 } else { 1 };
+        need <= F::blocks() - self.ctr
+    }
+
+    /// `Ok` if `len` more bytes are in the key stream, and `StreamCipherError` if not.
+    pub fn check_remaining(&self, len: usize) -> Result<(), StreamCipherError>
+        ensures {
+            cond (specs.fits F-Flavor.bits self.now.2 len) (result ≡ Ok tt) (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ])
+        }
+    {
+        if self.fits(len) { Ok(()) } else { Err(StreamCipherError) }
+    }
+
+    /// Adds the next bytes of the key stream to `buf`. This both encrypts and decrypts.
+    fn apply_unchecked(&mut self, buf: &mut [u8])
+        requires { specs.fits F-Flavor.bits self.old.2 (length buf.old) ≡ true }
+        ensures {
+            (buf.new ≡
+              sum buf.old
+                (specs.keystream (encrypt (C-BlockEncrypt.key self.old.0)) F-Flavor.bits F-Flavor.big self.old.1 self.old.2
+                  (length buf.old)))
+            × (self.new ≡ (self.old.0, self.old.1, self.old.2 + length buf.old))
+        }
+    {
+        let n = buf.len();
+        let limit = F::blocks();
+        let mut done: usize = 0;
+        if self.cached > 0 {
+            let used = if self.cached < n { self.cached } else { n };
+            let from = 16 - self.cached;
+            xor_at(buf, 0, self.buf.split_at(from).1.split_at(used).0);
+            self.cached -= used;
+            done = used;
+        }
+        if done == n {
+            return;
+        }
+        'sixteen: while n - done >= 256 {
+            let mut counters = [0u8; 256];
+            let mut k: usize = 0;
+            'counters: while k < 16 {
+                *chunk_at_mut::<u8, 16>(counters.as_mut_slice(), 16 * k) = F::block(&self.first, self.ctr + k as u128);
+                k += 1;
+            }
+            let ks = self.cipher.encrypt_sixteen(&counters);
+            xor_at(buf, done, ks.as_slice());
+            self.ctr += 16;
+            done += 256;
+        }
+        'blocks: while n - done >= 16 {
+            let mut block = F::block(&self.first, self.ctr);
+            self.cipher.encrypt_block(&mut block);
+            xor_at(buf, done, block.as_slice());
+            self.ctr += 1;
+            done += 16;
+        }
+        if done < n {
+            let r = n - done;
+            let mut block = F::block(&self.first, self.ctr);
+            self.cipher.encrypt_block(&mut block);
+            xor_at(buf, done, block.split_at(r).0);
+            self.buf = block;
+            self.ctr += 1;
+            self.cached = 16 - r;
+        }
+    }
+    /// Adds the next bytes of the key stream to `buf`, if there are that many. `Err` changes nothing.
+    pub fn try_apply_keystream(&mut self, buf: &mut [u8]) -> Result<(), StreamCipherError>
+        ensures {
+            cond (specs.fits F-Flavor.bits self.old.2 (length buf.old))
+              ((result ≡ Ok tt) × (buf.new ≡ sum buf.old (specs.keystream (encrypt (C-BlockEncrypt.key self.old.0)) F-Flavor.bits F-Flavor.big self.old.1 self.old.2 (length buf.old)))
+                × (self.new ≡ (self.old.0, self.old.1, self.old.2 + length buf.old)))
+              ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (buf.new ≡ buf.old) × (self.new ≡ self.old))
+        }
+    {
+        if !self.fits(buf.len()) {
+            return Err(StreamCipherError);
+        }
+        self.apply_unchecked(buf);
+        Ok(())
+    }
+
+    /// Adds the next bytes of the key stream to `buf`. The caller shows that there are that many.
+    pub fn apply_keystream(&mut self, buf: &mut [u8])
+        requires { specs.fits F-Flavor.bits self.old.2 (length buf.old) ≡ true }
+        ensures {
+            (buf.new ≡ sum buf.old (specs.keystream (encrypt (C-BlockEncrypt.key self.old.0)) F-Flavor.bits F-Flavor.big self.old.1 self.old.2 (length buf.old)))
+            × (self.new ≡ (self.old.0, self.old.1, self.old.2 + length buf.old))
+        }
+    {
+        self.apply_unchecked(buf);
+    }
+
+    /// Writes `input` plus the next bytes of the key stream to `output`. `Err` changes nothing: first if the lengths
+    /// differ, then if the stream is too short.
+    pub fn try_apply_keystream_b2b(&mut self, input: &[u8], output: &mut [u8]) -> Result<(), StreamCipherError>
+        ensures {
+            cond (eqb (length input.now) (length output.old) && specs.fits F-Flavor.bits self.old.2 (length input.now))
+              ((result ≡ Ok tt) × (output.new ≡ sum input.now (specs.keystream (encrypt (C-BlockEncrypt.key self.old.0)) F-Flavor.bits F-Flavor.big self.old.1 self.old.2 (length input.now)))
+                × (self.new ≡ (self.old.0, self.old.1, self.old.2 + length input.now)))
+              ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (output.new ≡ output.old) × (self.new ≡ self.old))
+        }
+    {
+        if input.len() != output.len() {
+            return Err(StreamCipherError);
+        }
+        if !self.fits(input.len()) {
+            return Err(StreamCipherError);
+        }
+        output.copy_from_slice(input);
+        self.apply_unchecked(output);
+        Ok(())
+    }
+
+    /// Writes the next bytes of the key stream to `buf`, if there are that many. `Err` changes nothing.
+    pub fn try_write_keystream(&mut self, buf: &mut [u8]) -> Result<(), StreamCipherError>
+        ensures {
+            cond (specs.fits F-Flavor.bits self.old.2 (length buf.old))
+              ((result ≡ Ok tt) × (buf.new ≡ specs.keystream (encrypt (C-BlockEncrypt.key self.old.0)) F-Flavor.bits F-Flavor.big self.old.1 self.old.2 (length buf.old))
+                × (self.new ≡ (self.old.0, self.old.1, self.old.2 + length buf.old)))
+              ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (buf.new ≡ buf.old) × (self.new ≡ self.old))
+        }
+    {
+        if !self.fits(buf.len()) {
+            return Err(StreamCipherError);
+        }
+        zeros(buf);
+        self.apply_unchecked(buf);
+        Ok(())
+    }
+
+    /// Moves to byte `pos` of the key stream, if the stream has that many bytes. `Err` changes nothing.
+    pub fn try_seek(&mut self, pos: u64) -> Result<(), StreamCipherError>
+        ensures {
+            cond (leb pos (16 * (2 ^ F-Flavor.bits - 1)))
+              ((result ≡ Ok tt) × (self.new ≡ (self.old.0, self.old.1, pos)))
+              ((elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) × (self.new ≡ self.old))
+        }
+    {
+        let block = (pos / 16) as u128;
+        let byte = (pos % 16) as usize;
+        let limit = F::blocks();
+        if block > limit {
+            return Err(StreamCipherError);
+        }
+        if byte != 0 && block == limit {
+            return Err(StreamCipherError);
+        }
+        if byte == 0 {
+            self.ctr = block;
+            self.cached = 0;
+        } else {
+            let mut made = F::block(&self.first, block);
+            self.cipher.encrypt_block(&mut made);
+            self.buf = made;
+            self.ctr = block + 1;
+            self.cached = 16 - byte;
+        }
+        Ok(())
+    }
+
+    /// The position in the key stream, in bytes, or `OverflowError` if it does not fit in a `u64`.
+    pub fn try_current_pos(&self) -> Result<u64, OverflowError>
+        ensures { cond (ltb self.now.2 (2 ^ 64)) (result ≡ Ok self.now.2) (elim result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) }
+    {
+        if self.ctr > 0x1000_0000_0000_0000 {
+            return Err(OverflowError);
+        }
+        let pos = 16 * self.ctr - self.cached as u128;
+        if pos > 0xffff_ffff_ffff_ffff {
+            return Err(OverflowError);
+        }
+        Ok(pos as u64)
+    }
+
+    /// Byte `pos` of the key stream. The caller shows that the stream has that many bytes.
+    pub fn seek(&mut self, pos: u64)
+        requires { leb pos (16 * (2 ^ F-Flavor.bits - 1)) ≡ true }
+        ensures { self.new ≡ (self.old.0, self.old.1, pos) }
+    {
+        let _ = self.try_seek(pos);
+    }
+
+    /// The cipher, the first counter block, and the position, as the model sees them.
+    pub fn get_core(&self) -> &C
+        ensures { result.now ≡ self.now.0 }
+    {
+        &self.cipher
+    }
+}
+
+/// Counter mode with a 32-bit big-endian counter, as in GCM.
+pub type Ctr32BE<C: BlockEncrypt> = Ctr<C, flavors::Ctr32BE>;
+/// Counter mode with a 32-bit little-endian counter.
+pub type Ctr32LE<C: BlockEncrypt> = Ctr<C, flavors::Ctr32LE>;
+/// Counter mode with a 64-bit big-endian counter.
+pub type Ctr64BE<C: BlockEncrypt> = Ctr<C, flavors::Ctr64BE>;
+/// Counter mode with a 64-bit little-endian counter.
+pub type Ctr64LE<C: BlockEncrypt> = Ctr<C, flavors::Ctr64LE>;
+/// Counter mode with a 128-bit big-endian counter, as in NIST SP 800-38A.
+pub type Ctr128BE<C: BlockEncrypt> = Ctr<C, flavors::Ctr128BE>;
+/// Counter mode with a 128-bit little-endian counter.
+pub type Ctr128LE<C: BlockEncrypt> = Ctr<C, flavors::Ctr128LE>;

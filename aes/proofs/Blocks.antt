@@ -1,0 +1,42 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A loop that writes `f` of block i of `x` into place i of `y`: after i steps, `y` is the first i of `x` mapped, and
+-- then the rest of `y`.
+
+from RattleGenerated.Prelude use ⊤
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from native.List use drop, drop-length, get_elem?, length, set, take, take-length
+from native.Nat use le_of_suc-le-suc, not-suc-le-zero
+from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub mapped-step : {A : Type 0} (f : A → A) (x y : List A) (i : ℕ) (v : A) → get_elem? x i ≡ some v →
+    i < length y → set (map f (take i x) ++ drop i y) i (f v) ≡ map f (take (suc i) x) ++ drop (suc i) y
+mapped-step f [] y i v h lt = absurd (none-some h)
+  where
+    none-some : {A : Type 0} {v : A} → none ≡ some v → ⊥
+    none-some p = subst (λ b. elim b [ true ↦ ⊤ | false ↦ ⊥ ]) (ap (λ o. elim o [ none ↦ true | some _ ↦ false ]) p) tt
+mapped-step f (a ∷ x) [] i v h lt = absurd (not-suc-le-zero lt)
+mapped-step f (a ∷ x) (b ∷ y) zero v h lt = ap (λ z. f z ∷ y) (ap (λ o. elim o [ none ↦ a | some z ↦ z ]) (sym h))
+mapped-step f (a ∷ x) (b ∷ y) (suc i) v h lt = ap (λ r. f a ∷ r) (mapped-step f x y i v h (le_of_suc-le-suc lt))
+
+-- In place, what is read at i is still block i of `x`.
+pub mapped-at : {A : Type 0} (f : A → A) (x : List A) (i : ℕ) (v : A) → i < length x →
+    get_elem? (map f (take i x) ++ drop i x) i ≡ some v → get_elem? x i ≡ some v
+mapped-at f [] i v lt h = absurd (not-suc-le-zero lt)
+mapped-at f (a ∷ x) zero v lt h = h
+mapped-at f (a ∷ x) (suc i) v lt h = mapped-at f x i v (le_of_suc-le-suc lt) h
+
+-- At the end, all of `x` is mapped.
+pub mapped-all : {A : Type 0} (f : A → A) (x y : List A) (n : ℕ) → n ≡ length x → n ≡ length y →
+    map f (take n x) ++ drop n y ≡ map f x
+mapped-all f x y n p q =
+    ap (λ k. map f (take k x) ++ drop n y) p ∙ ap (λ t. map f t ++ drop n y) (take-length x) ∙ ap (λ k. map f x ++ drop k y) q
+      ∙ ap (λ t. map f x ++ t) (drop-length y) ∙ append-nil _
+
+-- A `cond` whose test holds.
+pub pick-true : {A B : Type 0} (b : Bool) → b ≡ true → A → cond b A B
+pick-true {A} {B} b p a = subst (λ c. cond c A B) (sym p) a

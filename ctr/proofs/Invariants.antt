@@ -1,0 +1,62 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+-- What the loops of `apply_unchecked` keep: the bytes before `done` have the stream added, and the next block to make
+-- is the one at byte `done` of the stream.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aes_core.specs use encrypt
+from Rattle.ctr.crate.given use impl-Ctr-C-F-apply_unchecked-given, zeros-given
+from Rattle.ctr.crate.proofs.Stream use Done
+from Rattle.ctr.specs.Counter use counter, fits
+from native.List use drop, length, replicate, take
+from std.Bool use true
+from std.List use ◌++◌
+from std.List use List
+from std.Path use ◌≡◌
+
+abbrev pub impl-Ctr-C-F-apply_unchecked {𝓁} : (g : _) → impl-Ctr-C-F-apply_unchecked-given {𝓁, _} g
+impl-Ctr-C-F-apply_unchecked g = record {
+  sixteen = λ now.
+    (now.done ≤ now.n) × (now.n ≡ length now.args.buf.old) × (now.fields_of-self.cached ≡ 0)
+    × (now.fields_of-self.cipher ≡ now.args.self.old.0) × (now.fields_of-self.first ≡ now.args.self.old.1)
+    × (16 * now.fields_of-self.ctr ≡ now.args.self.old.2 + now.done)
+    × (now.args.self.old.2 + now.n ≤ 16 * (2 ^ g.F-Flavor.bits - 1)) × (now.limit ≡ 2 ^ g.F-Flavor.bits - 1)
+    × (now.limit < 2 ^ 128)
+    × Done (encrypt (g.C-BlockEncrypt.key now.args.self.old.0))
+        (counter g.F-Flavor.bits g.F-Flavor.big now.args.self.old.1) now.args.self.old.2 now.args.buf.old now.buf.old
+        now.done;
+  sixteen-measure = λ now. now.n - now.done;
+  counters = λ now.
+    (now.done ≤ now.n) × (now.n ≡ length now.args.buf.old) × (now.fields_of-self.cached ≡ 0)
+    × (now.fields_of-self.cipher ≡ now.args.self.old.0) × (now.fields_of-self.first ≡ now.args.self.old.1)
+    × (16 * now.fields_of-self.ctr ≡ now.args.self.old.2 + now.done)
+    × (now.args.self.old.2 + now.n ≤ 16 * (2 ^ g.F-Flavor.bits - 1)) × (now.limit ≡ 2 ^ g.F-Flavor.bits - 1)
+    × (now.limit < 2 ^ 128)
+    × Done (encrypt (g.C-BlockEncrypt.key now.args.self.old.0))
+        (counter g.F-Flavor.bits g.F-Flavor.big now.args.self.old.1) now.args.self.old.2 now.args.buf.old now.buf.old
+        now.done
+    × (now.done + 256 ≤ now.n) × (now.k ≤ 16) × (length now.counters ≡ 256)
+    × ((q : ℕ) → q < now.k →
+        take 16 (drop (16 * q) now.counters)
+          ≡ counter g.F-Flavor.bits g.F-Flavor.big now.args.self.old.1 (now.fields_of-self.ctr + q));
+  counters-measure = λ now. 16 - now.k;
+  blocks = λ now.
+    (now.done ≤ now.n) × (now.n ≡ length now.args.buf.old) × (now.fields_of-self.cached ≡ 0)
+    × (now.fields_of-self.cipher ≡ now.args.self.old.0) × (now.fields_of-self.first ≡ now.args.self.old.1)
+    × (16 * now.fields_of-self.ctr ≡ now.args.self.old.2 + now.done)
+    × (now.args.self.old.2 + now.n ≤ 16 * (2 ^ g.F-Flavor.bits - 1)) × (now.limit ≡ 2 ^ g.F-Flavor.bits - 1)
+    × (now.limit < 2 ^ 128)
+    × Done (encrypt (g.C-BlockEncrypt.key now.args.self.old.0))
+        (counter g.F-Flavor.bits g.F-Flavor.big now.args.self.old.1) now.args.self.old.2 now.args.buf.old now.buf.old
+        now.done;
+  blocks-measure = λ now. now.n - now.done;
+}
+
+abbrev pub zeros {𝓁} : zeros-given {𝓁, _}
+zeros = record {
+  zero = λ now.
+    (now.n ≡ length now.args.buf.old) × (now.i ≤ now.n)
+    × (now.buf.old ≡ replicate now.i 0 ++ drop now.i now.args.buf.old);
+  zero-measure = λ now. now.n - now.i;
+}

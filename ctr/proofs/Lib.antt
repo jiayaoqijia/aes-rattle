@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Stream
+pub mod Xor
+pub mod Apply
+pub mod Write
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.ctr.crate.proofs.Stream use zeros-stream
+
+pub ruleset default_tactic = (auto, zeros-stream)

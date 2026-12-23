@@ -1,0 +1,70 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+-- What the loops keep: the blocks chained so far, the padding written so far, and the bytes copied so far.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.aes_core.specs use decrypt, encrypt
+from Rattle.cbc.crate.given use
+    chain_in_place-given, check_padding-given, impl-Decryptor-C-decrypt_padded_vec-given,
+    impl-Encryptor-C-encrypt_padded_vec-given, pad_in_place-given, unchain_in_place-given
+from Rattle.cbc.specs.Mode use chain, chained, last_block, pad_bad, padded_length, unchain, unchained
+from native.Bool use eqb, ltb
+from native.List use drop, length, replicate, take
+from std.Bool use ◌||◌
+from std.List use List, ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub chain_in_place {𝓁} : (g : _) → chain_in_place-given {𝓁, _} g
+chain_in_place g = record {
+  blocks = λ now.
+    (now.b ≤ now.n) × (16 * now.n ≤ length now.args.buf.old) × (length now.buf.old ≡ length now.args.buf.old)
+    × (now.buf.old
+        ≡ chain (encrypt (g.C-BlockEncrypt.key now.cipher.now)) now.args.iv.old now.b now.args.buf.old
+            ++ drop (16 * now.b) now.args.buf.old)
+    × (now.iv.old ≡ chained (encrypt (g.C-BlockEncrypt.key now.cipher.now)) now.args.iv.old now.b now.args.buf.old);
+  blocks-measure = λ now. now.n - now.b;
+}
+
+abbrev pub unchain_in_place {𝓁} : (g : _) → unchain_in_place-given {𝓁, _} g
+unchain_in_place g = record {
+  blocks = λ now.
+    (now.b ≤ now.n) × (16 * now.n ≤ length now.args.buf.old) × (length now.buf.old ≡ length now.args.buf.old)
+    × (now.buf.old
+        ≡ unchain (decrypt (g.C-BlockDecrypt.key now.cipher.now)) now.args.iv.old now.b now.args.buf.old
+            ++ drop (16 * now.b) now.args.buf.old)
+    × (now.iv.old ≡ unchained now.args.iv.old now.b now.args.buf.old);
+  blocks-measure = λ now. now.n - now.b;
+}
+
+abbrev pub pad_in_place {𝓁} : pad_in_place-given {𝓁, _}
+pad_in_place = record {
+  pad = λ now.
+    (now.msg_len ≤ now.i) × (now.i ≤ now.end) × (now.end ≡ padded_length now.msg_len)
+    × (now.end ≤ length now.args.buf.old) × (now.k ≡ 16 - now.msg_len % 16)
+    × (length now.buf.old ≡ length now.args.buf.old)
+    × (now.buf.old ≡ (take now.msg_len now.args.buf.old ++ replicate (now.i - now.msg_len) now.k) ++ drop now.i now.args.buf.old);
+  pad-measure = λ now. now.end - now.i;
+}
+
+abbrev pub check_padding {𝓁} : check_padding-given {𝓁, _}
+check_padding = record {
+  pad = λ now.
+    (now.i ≤ 16) × (16 ≤ now.n) × (now.n ≡ length now.buf.now) × (now.last ≡ last_block now.buf.now)
+    × (now.bad ≡ ((eqb now.k 0 || ltb 16 now.k) || pad_bad now.k now.last now.i));
+  pad-measure = λ now. 16 - now.i;
+}
+
+abbrev pub impl-Encryptor-C-encrypt_padded_vec {𝓁} : (g : _) → impl-Encryptor-C-encrypt_padded_vec-given {𝓁, _} g
+impl-Encryptor-C-encrypt_padded_vec g = record {
+  loop-x = λ now. now.out ++ now.x-iterator ≡ now.msg.now;
+  pad = λ now.
+    (now.m ≤ now.j) × (now.j ≤ now.end) × (now.m ≡ length now.msg.now) × (now.end ≡ padded_length now.m)
+    × (now.k ≡ 16 - now.m % 16) × (now.out ≡ now.msg.now ++ replicate (now.j - now.m) now.k);
+  pad-measure = λ now. now.end - now.j;
+}
+
+abbrev pub impl-Decryptor-C-decrypt_padded_vec {𝓁} : (g : _) → impl-Decryptor-C-decrypt_padded_vec-given {𝓁, _} g
+impl-Decryptor-C-decrypt_padded_vec g = record {
+  loop-x = λ now. now.out ++ now.x-iterator ≡ now.inp.now;
+}

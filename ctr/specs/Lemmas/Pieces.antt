@@ -1,0 +1,54 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A text may be cut into pieces of any lengths: adding the key stream to each piece in turn, each from where the last
+-- one stopped, gives what adding it to the whole text at once gives.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌+◌
+from Rattle.aes_core.specs.Fips use sum
+from Rattle.ctr.specs.Counter use counter, key_byte, keystream, stream
+from native.List use length, length-append
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub stream-append : (E : List ℕ → List ℕ) (C : ℕ → List ℕ) (p a b : ℕ) →
+    stream E C p (a + b) ≡ stream E C p a ++ stream E C (p + a) b
+stream-append E C p zero b =
+    let e1 : zero + b ≡ b = omega in
+    let e2 : p ≡ p + zero = omega in
+      ap (stream E C p) e1 ∙ ap (λ q. stream E C q b) e2
+stream-append E C p (suc a) b =
+    let e1 : suc a + b ≡ suc (a + b) = omega in
+    let e2 : suc p + a ≡ p + suc a = omega in
+      ap (stream E C p) e1
+        ∙ ap (λ r. key_byte E C p ∷ r) (stream-append E C (suc p) a b ∙ ap (λ q. stream E C (suc p) a ++ stream E C q b) e2)
+
+pub length-stream : (E : List ℕ → List ℕ) (C : ℕ → List ℕ) (p n : ℕ) → length (stream E C p n) ≡ n
+length-stream E C p zero = refl
+length-stream E C p (suc n) = ap suc (length-stream E C (suc p) n)
+
+pub length-sum : (s t : List ℕ) → length s ≡ length t → length (sum s t) ≡ length s
+unfolding sum
+length-sum [] [] e = refl
+length-sum [] (y ∷ t) e = refl
+length-sum (x ∷ s) [] e = absurd (omega e)
+length-sum (x ∷ s) (y ∷ t) e = ap suc (length-sum s t (omega e))
+
+pub sum-append : (a b c d : List ℕ) → length a ≡ length c → sum (a ++ b) (c ++ d) ≡ sum a c ++ sum b d
+unfolding sum
+sum-append [] b [] d e = refl
+sum-append [] b (y ∷ c) d e = absurd (omega e)
+sum-append (x ∷ a) b [] d e = absurd (omega e)
+sum-append (x ∷ a) b (y ∷ c) d e = ap (λ r. bit_xor x y ∷ r) (sum-append a b c d (omega e))
+
+-- The theorem: the stream added to a ++ b is the stream added to a, then the rest of the stream added to b.
+pub pieces : (E : List ℕ → List ℕ) (bits : ℕ) (big : Bool) (iv : List ℕ) (p : ℕ) (a b : List ℕ) →
+    sum (a ++ b) (keystream E bits big iv p (length (a ++ b)))
+      ≡ sum a (keystream E bits big iv p (length a)) ++ sum b (keystream E bits big iv (p + length a) (length b))
+pieces E bits big iv p a b =
+    let C : ℕ → List ℕ = counter bits big iv in
+      ap (λ m. sum (a ++ b) (stream E C p m)) (length-append a b)
+        ∙ ap (sum (a ++ b)) (stream-append E C p (length a) (length b))
+        ∙ sum-append a b (stream E C p (length a)) (stream E C (p + length a) (length b))
+            (sym (length-stream E C p (length a)))

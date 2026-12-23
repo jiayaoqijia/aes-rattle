@@ -1,0 +1,31 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod Xor ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.ctr.crate.needs use xor_at-returns-goal
+from Rattle.aes_core.specs.Fips use sum
+from native.List use drop, drop-drop, length, take
+from std.List use List, append_assoc, ◌++◌
+from std.Path use ap, ap₂, sym, ◌∙◌, ◌≡◌
+
+pub xor_at-returns {𝓁} : xor_at-returns-goal {𝓁}
+xor_at-returns known =
+    let X : List ℕ = known.args.buf.old in
+    let ks : List ℕ = known.args.ks.now in
+    let at : ℕ = known.args.at in
+    let m : ℕ = known.len-m.result in
+    let r = known.split_at_mut in
+    let q = known.split_at_mut-2 in
+    let M : m ≡ length ks = known.len-m.ensures.value in
+    let R1 : r.result.1.old ≡ drop at X = r.ensures.rest in
+    let middle : known.borrow-add.new ≡ sum (take (length ks) (drop at X)) ks =
+      known.add.ensures.value ∙ ap (λ t. sum t ks) (q.ensures.front ∙ ap (take m) R1 ∙ ap (λ k. take k (drop at X)) M) in
+    let after : q.result.1.new ≡ drop (at + length ks) X =
+      known.end-value.1.0 ∙ q.ensures.rest ∙ ap (drop m) R1 ∙ drop-drop m at X ∙ ap (λ k. drop (at + k) X) M in
+      known.end-buf ∙ r.ensures.writes_back
+        ∙ ap₂ (λ a b. a ++ b) (known.end-value-2.0 ∙ r.ensures.front)
+            (known.end-value-2.1.0 ∙ q.ensures.writes_back ∙ ap₂ (λ a b. a ++ b) (known.end-value.0 ∙ middle) after)
+        ∙ sym (append_assoc (take at X) (sum (take (length ks) (drop at X)) ks) (drop (at + length ks) X))

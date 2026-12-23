@@ -1,0 +1,20 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What AES_decrypt needs. The rest of what was here is in `specs/Lemmas/Inverse.antt`.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌≤◌
+from Rattle.aes_core.crate.proofs.State use cipher-keys
+from Rattle.aes_core.specs.Fips use Block, cipher, inv_cipher
+from Rattle.aes_core.specs.Internal use words
+from Rattle.aes_core.specs.Lemmas.Inverse use each-small, inv_cipher-undoes, keyed-words
+from native.List use length, take
+from std.List use List
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- Only the round keys that the rounds use are known to be the schedule's.
+pub given-back : (l p : List ℕ) (nr : ℕ) (v : List (List ℕ)) → Block p → 1 ≤ nr → 2 * (nr + 1) ≤ length l →
+    words (take (2 * (nr + 1)) l) ≡ v → inv_cipher nr (words l) (cipher nr v p) ≡ p
+given-back l p nr v block least fits is =
+    ap (inv_cipher nr (words l)) (ap (λ w. cipher nr w p) (sym is) ∙ sym (cipher-keys l p nr fits))
+    ∙ inv_cipher-undoes (words l) nr p (keyed-words l nr fits) (block.0, each-small p block.1) least

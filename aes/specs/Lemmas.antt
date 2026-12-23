@@ -1,0 +1,5 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+pub mod Inverse
+pub from Inverse use *

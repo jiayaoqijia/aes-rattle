@@ -1,0 +1,38 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Counter mode, as NIST SP 800-38A defines it, with the counter blocks of the Rust crate `ctr`. A flavor adds the block
+-- number j to `bits` bits of the first block: the last ones, read with the most significant byte first, if `big`, and
+-- the first ones, least significant byte first, if not. The other bytes stay as they are, and the sum wraps around.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use big_endian, little_endian, of_big_endian, of_little_endian
+from native.Bool use leb
+from native.List use drop, get_or, take
+from std.Bool use Bool, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Counter block j.
+abbrev pub counter : (bits : ℕ) → (big : Bool) → List ℕ → ℕ → List ℕ
+counter bits big iv j =
+    cond big
+      (take (16 - bits / 8) iv ++ big_endian (bits / 8) ((of_big_endian (drop (16 - bits / 8) iv) + j) % 2 ^ bits))
+      (little_endian (bits / 8) ((of_little_endian (take (bits / 8) iv) + j) % 2 ^ bits) ++ drop (bits / 8) iv)
+
+-- Byte q of the key stream: byte q % 16 of the block that the cipher `E` makes of counter block q / 16.
+abbrev pub key_byte : (List ℕ → List ℕ) → (ℕ → List ℕ) → ℕ → ℕ
+key_byte E C q = get_or (E (C (q / 16))) (q % 16) 0
+
+-- The n bytes of the key stream from byte p on.
+abbrev pub stream : (List ℕ → List ℕ) → (ℕ → List ℕ) → ℕ → ℕ → List ℕ
+stream E C p zero = []
+stream E C p (suc n) = key_byte E C p ∷ stream E C (suc p) n
+
+-- The last counter block is never used, so the stream has 16 * (2 ^ bits - 1) bytes. `fits` says whether n more bytes
+-- from byte p on are in it.
+abbrev pub fits : ℕ → ℕ → ℕ → Bool
+fits bits p n = leb (p + n) (16 * (2 ^ bits - 1))
+
+-- The stream of a cipher `E`, a flavor and a first block, n bytes from byte p on.
+abbrev pub keystream : (List ℕ → List ℕ) → (bits : ℕ) → (big : Bool) → List ℕ → ℕ → ℕ → List ℕ
+keystream E bits big iv p n = stream E (counter bits big iv) p n

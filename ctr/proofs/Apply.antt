@@ -1,0 +1,229 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The loops of `apply_unchecked`, by the lemmas of `Stream`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Apply ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aes_core.specs use encrypt
+from Rattle.ctr.crate.needs use
+    impl-Ctr-C-F-apply_unchecked-blocks-preserved-goal, impl-Ctr-C-F-apply_unchecked-counters-preserved-goal,
+    impl-Ctr-C-F-apply_unchecked-returns-goal, impl-Ctr-C-F-apply_unchecked-returns-then-done-n-goal,
+    impl-Ctr-C-F-apply_unchecked-sixteen-init-goal, impl-Ctr-C-F-apply_unchecked-sixteen-preserved-goal
+from Rattle.ctr.crate.proofs.Stream use Done, advance, block-is, blocks-stream, chunk-at, done-all, done-none, head-done, triple-eq, chunk-below
+from Rattle.ctr.specs.Lemmas.Pieces use length-stream
+from Rattle.ctr.specs.Counter use counter, stream
+from native.List use drop, length, length-append, length-drop, length-take, take, take_of_length-le
+from std.List use List, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub impl-Ctr-C-F-apply_unchecked-counters-preserved {𝓁} : impl-Ctr-C-F-apply_unchecked-counters-preserved-goal {𝓁}
+impl-Ctr-C-F-apply_unchecked-counters-preserved generics known =
+    let inv = known.counters.invariant in
+    let C : List ℕ = known.counters.counters in
+    let k : ℕ = known.counters.k in
+    let X : List ℕ = known.block-chunk_at_mut.result in
+    let lengthX : length X ≡ 16 = known.block-chunk_at_mut.range-length in
+    let spliced : known.borrow-as_mut_slice.new ≡ take (16 * k) C ++ X ++ drop (16 * k + 16) C =
+      known.as_mut_slice.ensures.after ∙ known.end-value-2
+        ∙ known.chunk_at_mut.ensures.after (ap length known.end-value ∙ lengthX)
+        ∙ ap₂ (λ s r. take (16 * k) s ++ r ++ drop (16 * k + 16) s) known.as_mut_slice.ensures.before known.end-value in
+    let fits : 16 * k ≤ length C = omega (inv.12, known.counters-test.is) in
+      ( inv.0, inv.1, inv.2, inv.3, inv.4, inv.5, inv.6, inv.7, inv.8, inv.9, inv.10
+      , omega (known.k.is, known.counters-test.is)
+      , ap length spliced
+          ∙ omega (length-append (take (16 * k) C ++ X) (drop (16 * k + 16) C), length-append (take (16 * k) C) X,
+              length-take (16 * k) C, length-drop (16 * k + 16) C, lengthX, inv.12, known.counters-test.is)
+      , λ q below.
+          let cases : (q < k) ⊎ (q ≡ k) = omega (below, known.k.is) in
+            elim cases [
+              | inl before ↦
+                  ap (λ c. take 16 (drop (16 * q) c)) spliced ∙ chunk-below C X k q fits lengthX before ∙ inv.13 q before
+              | inr here ↦
+                  ap (λ c. take 16 (drop (16 * q) c)) spliced
+                    ∙ ap (λ m. take 16 (drop (16 * m) (take (16 * k) C ++ X ++ drop (16 * k + 16) C))) here
+                    ∙ chunk-at C X k fits lengthX
+                    ∙ known.block-chunk_at_mut.ensures.value
+                    ∙ ap₂ (λ f m. counter generics.F-Flavor.bits generics.F-Flavor.big f (known.sixteen.self-ctr + m)) inv.4
+                        (sym here)
+            ] )
+
+pub impl-Ctr-C-F-apply_unchecked-blocks-preserved {𝓁} : impl-Ctr-C-F-apply_unchecked-blocks-preserved-goal {𝓁}
+impl-Ctr-C-F-apply_unchecked-blocks-preserved generics known =
+    let inv = known.blocks.invariant in
+    let E : List ℕ → List ℕ = encrypt (generics.C-BlockEncrypt.key known.args.self.old.0) in
+    let Cn : ℕ → List ℕ = counter generics.F-Flavor.bits generics.F-Flavor.big known.args.self.old.1 in
+    let ctr : ℕ = known.blocks.self-ctr in
+    let S : List ℕ = known.borrow-encrypt_block.new in
+    let ks : List ℕ = known.as_slice-2.result.now in
+    let lengthS : length S ≡ 16 = known.ranges-returned-block.block-length in
+    let ksIs : ks ≡ S = known.as_slice-2.ensures.value in
+    let lengthks : length ks ≡ 16 = ap length ksIs ∙ lengthS in
+    let made : E (Cn ctr) ≡ S =
+      ap₂ (λ c f. encrypt (generics.C-BlockEncrypt.key c) (counter generics.F-Flavor.bits generics.F-Flavor.big f ctr))
+          (sym inv.3) (sym inv.4)
+        ∙ sym (known.encrypt_block.ensures.value
+            ∙ ap (encrypt (generics.C-BlockEncrypt.key known.fields_of-self.cipher)) known.block-block.ensures.value) in
+    let streamed : ks ≡ stream E Cn (known.args.self.old.2 + known.blocks.done) (length ks) =
+      ksIs ∙ sym (take_of_length-le S {i = 16} (omega lengthS))
+        ∙ block-is E Cn S ctr (known.args.self.old.2 + known.blocks.done) 16 made lengthS (omega inv.5) omega
+        ∙ ap (stream E Cn (known.args.self.old.2 + known.blocks.done)) (sym lengthks) in
+      ( omega (inv.0, known.blocks-test.is, known.done.is), inv.1, inv.2, inv.3, inv.4
+      , omega (inv.5, known.done.is), inv.6, inv.7, inv.8
+      , advance E Cn known.args.self.old.2 known.args.buf.old known.blocks.buf known.borrow-xor_at-3.new ks
+          known.blocks.done known.done.result inv.9 known.xor_at-3.ensures.value streamed
+          (omega (inv.0, inv.1, lengthks, known.blocks-test.is)) (omega (known.done.is, lengthks)) )
+
+pub impl-Ctr-C-F-apply_unchecked-sixteen-preserved {𝓁} : impl-Ctr-C-F-apply_unchecked-sixteen-preserved-goal {𝓁}
+impl-Ctr-C-F-apply_unchecked-sixteen-preserved generics known =
+    let inv = known.counters.invariant in
+    let E : List ℕ → List ℕ = encrypt (generics.C-BlockEncrypt.key known.args.self.old.0) in
+    let Cn : ℕ → List ℕ = counter generics.F-Flavor.bits generics.F-Flavor.big known.args.self.old.1 in
+    let ctr : ℕ = known.sixteen.self-ctr in
+    let R : List ℕ = known.encrypt_sixteen-ks.result in
+    let ks : List ℕ = known.as_slice.result.now in
+    let lengthR : length R ≡ 256 = known.encrypt_sixteen-ks.range-length in
+    let ksIs : ks ≡ R = known.as_slice.ensures.value in
+    let lengthks : length ks ≡ 256 = ap length ksIs ∙ lengthR in
+    let all : 16 ≤ known.counters.k = known.counters-test.is in
+    let each : (i : ℕ) → i < 16 → take 16 (drop (16 * i) R) ≡ E (Cn (ctr + i)) = λ i below.
+      known.encrypt_sixteen-ks.ensures.value i below
+        ∙ ap₂ (λ c b. encrypt (generics.C-BlockEncrypt.key c) b) inv.3 (inv.13 i (omega (below, all))) in
+    let at : 16 * ctr ≡ known.args.self.old.2 + known.sixteen.done = inv.5 in
+    let size : 16 * 16 ≡ length ks = omega lengthks in
+    let streamed : ks ≡ stream E Cn (known.args.self.old.2 + known.sixteen.done) (length ks) =
+      ksIs ∙ blocks-stream E Cn 16 ctr R (omega lengthR) each ∙ ap₂ (λ p m. stream E Cn p m) at size in
+      ( omega (inv.0, known.sixteen-test.is, known.done.is), inv.1, inv.2, inv.3, inv.4
+      , omega (inv.5, known.done.is), inv.6, inv.7, inv.8
+      , advance E Cn known.args.self.old.2 known.args.buf.old known.sixteen.buf known.borrow-xor_at-2.new ks
+          known.sixteen.done known.done.result inv.9 known.xor_at-2.ensures.value streamed
+          (omega (inv.0, inv.1, lengthks, known.sixteen-test.is)) (omega (known.done.is, lengthks)) )
+
+pub impl-Ctr-C-F-apply_unchecked-sixteen-init {𝓁} : impl-Ctr-C-F-apply_unchecked-sixteen-init-goal {𝓁}
+impl-Ctr-C-F-apply_unchecked-sixteen-init generics known =
+    let E : List ℕ → List ℕ = encrypt (generics.C-BlockEncrypt.key known.args.self.old.0) in
+    let Cn : ℕ → List ℕ = counter generics.F-Flavor.bits generics.F-Flavor.big known.args.self.old.1 in
+    let X : List ℕ = known.args.buf.old in
+    let f = known.fields_of-self in
+    let P : ℕ = known.args.self.old.2 in
+    let isP : P ≡ 16 * f.ctr - f.cached = ap (λ v. v.2) f.is in
+    let isC : f.cipher ≡ known.args.self.old.0 = sym (ap (λ v. v.0) f.is) in
+    let isF : f.first ≡ known.args.self.old.1 = sym (ap (λ v. v.1) f.is) in
+    let n : ℕ = known.len-n.result in
+    let lengthX : n ≡ length X = known.len-n.ensures.value in
+    let fitsP : P + n ≤ 16 * (2 ^ generics.F-Flavor.bits - 1) = grind (known.requires, lengthX) in
+    let small : f.cached < 16 = known.invariant_of-self.small in
+      elim known.if-cached-gt0.branch [
+        | inl way ↦
+            let kept = known.invariant_of-self.kept way.if-cached-gt0.is in
+            let made : E (Cn (f.ctr - 1)) ≡ f.buf =
+              sym (kept.1 ∙ ap₂ (λ c b. encrypt (generics.C-BlockEncrypt.key c) (counter generics.F-Flavor.bits generics.F-Flavor.big b (f.ctr - 1))) isC isF) in
+            elim way.if-cached-n.branch [
+              | inl w2 ↦
+                  ( omega (way.done-is, w2.used-is, w2.if-cached-n.is), lengthX
+                  , omega (way.self-cached-is, w2.used-is), isC, isF
+                  , omega (way.done-is, w2.used-is, isP, kept.0, small)
+                  , fitsP, known.blocks-limit.ensures.value, known.blocks-limit.range
+                  , subst (λ d. Done E Cn P X known.if-cached-gt0.buf d) (sym way.done-is)
+                      (head-done E Cn X known.if-cached-gt0.buf f.buf way.split_at.result.1.now
+                        way.split_at-then-cached-gt0.result.0.now P f.ctr f.cached way.if-cached-n.used way.from.result
+                        made known.ranges-fields_of-self.self-buf-length kept.0 small (omega w2.used-is)
+                        (omega (w2.used-is, w2.if-cached-n.is, lengthX)) isP way.from.is way.split_at.ensures.rest
+                        way.split_at-then-cached-gt0.ensures.front (way.buf-is ∙ way.xor_at.ensures.value)) )
+              | inr w2 ↦ absurd (known.if-done-n.is (way.done-is ∙ w2.used-is))
+            ]
+        | inr way ↦
+            ( omega way.done-is, lengthX, omega (way.self-cached-is, way.if-cached-gt0.is), isC, isF
+            , omega (way.done-is, isP, way.if-cached-gt0.is)
+            , fitsP, known.blocks-limit.ensures.value, known.blocks-limit.range
+            , subst (λ d. Done E Cn P X known.if-cached-gt0.buf d) (sym way.done-is)
+                (subst (λ b. Done E Cn P X b 0) (sym way.buf-is) (done-none E Cn P X)) )
+      ]
+
+pub impl-Ctr-C-F-apply_unchecked-returns-then-done-n {𝓁} : impl-Ctr-C-F-apply_unchecked-returns-then-done-n-goal {𝓁}
+impl-Ctr-C-F-apply_unchecked-returns-then-done-n generics known =
+    let E : List ℕ → List ℕ = encrypt (generics.C-BlockEncrypt.key known.args.self.old.0) in
+    let Cn : ℕ → List ℕ = counter generics.F-Flavor.bits generics.F-Flavor.big known.args.self.old.1 in
+    let X : List ℕ = known.args.buf.old in
+    let f = known.fields_of-self in
+    let P : ℕ = known.args.self.old.2 in
+    let isP : P ≡ 16 * f.ctr - f.cached = ap (λ v. v.2) f.is in
+    let isC : f.cipher ≡ known.args.self.old.0 = sym (ap (λ v. v.0) f.is) in
+    let isF : f.first ≡ known.args.self.old.1 = sym (ap (λ v. v.1) f.is) in
+    let n : ℕ = known.len-n.result in
+    let lengthX : n ≡ length X = known.len-n.ensures.value in
+    let small : f.cached < 16 = known.invariant_of-self.small in
+    let all : known.if-cached-gt0.done ≡ length X = known.if-done-n.is ∙ lengthX in
+    let doneIs : Done E Cn P X known.if-cached-gt0.buf known.if-cached-gt0.done =
+      elim known.if-cached-gt0.branch [
+        | inl way ↦
+            let kept = known.invariant_of-self.kept way.if-cached-gt0.is in
+            let made : E (Cn (f.ctr - 1)) ≡ f.buf =
+              sym (kept.1 ∙ ap₂ (λ c b. encrypt (generics.C-BlockEncrypt.key c) (counter generics.F-Flavor.bits generics.F-Flavor.big b (f.ctr - 1))) isC isF) in
+            let fewer : way.if-cached-n.used ≤ f.cached = elim way.if-cached-n.branch [ inl w2 ↦ omega w2.used-is | inr w2 ↦ omega (w2.used-is, w2.if-cached-n.is) ] in
+            let within : way.if-cached-n.used ≤ length X = elim way.if-cached-n.branch [ inl w2 ↦ omega (w2.used-is, w2.if-cached-n.is, lengthX) | inr w2 ↦ omega (w2.used-is, lengthX) ] in
+              subst (λ d. Done E Cn P X known.if-cached-gt0.buf d) (sym way.done-is)
+                (head-done E Cn X known.if-cached-gt0.buf f.buf way.split_at.result.1.now
+                  way.split_at-then-cached-gt0.result.0.now P f.ctr f.cached way.if-cached-n.used way.from.result
+                  made known.ranges-fields_of-self.self-buf-length kept.0 small fewer within isP way.from.is
+                  way.split_at.ensures.rest way.split_at-then-cached-gt0.ensures.front (way.buf-is ∙ way.xor_at.ensures.value))
+        | inr way ↦
+            subst (λ d. Done E Cn P X known.if-cached-gt0.buf d) (sym way.done-is)
+              (subst (λ b. Done E Cn P X b 0) (sym way.buf-is) (done-none E Cn P X))
+      ] in
+    let position : 16 * f.ctr - known.if-cached-gt0.self-cached ≡ P + length X =
+      elim known.if-cached-gt0.branch [
+        | inl way ↦
+            let fewer : way.if-cached-n.used ≤ f.cached = elim way.if-cached-n.branch [ inl w2 ↦ omega w2.used-is | inr w2 ↦ omega (w2.used-is, w2.if-cached-n.is) ] in
+            let kept = known.invariant_of-self.kept way.if-cached-gt0.is in
+              omega (way.self-cached-is, way.done-is, all, isP, fewer, kept.0, small)
+        | inr way ↦ omega (way.self-cached-is, way.done-is, all, isP)
+      ] in
+      ( known.end-buf ∙ done-all E Cn P X known.if-cached-gt0.buf known.if-cached-gt0.done doneIs all
+      , known.end-self ∙ triple-eq f.cipher known.args.self.old.0 f.first known.args.self.old.1 _ _ isC isF position )
+
+pub impl-Ctr-C-F-apply_unchecked-returns {𝓁} : impl-Ctr-C-F-apply_unchecked-returns-goal {𝓁}
+impl-Ctr-C-F-apply_unchecked-returns generics known =
+    let inv = known.blocks.invariant in
+    let E : List ℕ → List ℕ = encrypt (generics.C-BlockEncrypt.key known.args.self.old.0) in
+    let Cn : ℕ → List ℕ = counter generics.F-Flavor.bits generics.F-Flavor.big known.args.self.old.1 in
+    let X : List ℕ = known.args.buf.old in
+    let P : ℕ = known.args.self.old.2 in
+    let f = known.fields_of-self in
+    let ctr : ℕ = known.blocks.self-ctr in
+    let d : ℕ = known.blocks.done in
+    let lengthX : known.len-n.result ≡ length X = inv.1 in
+    let finish : Done E Cn P X known.if-done-n-2.buf (length X) × (16 * known.if-done-n-2.self-ctr - known.if-done-n-2.self-cached ≡ P + length X) =
+      elim known.if-done-n-2.branch [
+        | inl way ↦
+            let S : List ℕ = way.borrow-encrypt_block-then-done-n.new in
+            let lengthS : length S ≡ 16 = way.ranges-returned-block.block-length in
+            let r : ℕ = way.r.result in
+            let fewer : r ≤ 16 = omega (way.r.is, known.blocks-test.is) in
+            let ks : List ℕ = way.split_at-then-done-n.result.0.now in
+            let ksIs : ks ≡ take r S = way.split_at-then-done-n.ensures.front in
+            let lengthks : length ks ≡ r = ap length ksIs ∙ length-take r S ∙ omega (lengthS, fewer) in
+            let made : E (Cn ctr) ≡ S =
+              ap₂ (λ c b. encrypt (generics.C-BlockEncrypt.key c) (counter generics.F-Flavor.bits generics.F-Flavor.big b ctr))
+                  (sym inv.3) (sym inv.4)
+                ∙ sym (way.encrypt_block-then-done-n.ensures.value
+                    ∙ ap (encrypt (generics.C-BlockEncrypt.key f.cipher)) way.block-block-then-done-n.ensures.value) in
+            let streamed : ks ≡ stream E Cn (P + d) (length ks) =
+              ksIs ∙ block-is E Cn S ctr (P + d) r made lengthS (omega inv.5) fewer
+                ∙ ap (stream E Cn (P + d)) (sym lengthks) in
+              ( subst (λ b. Done E Cn P X b (length X)) (sym way.buf-is)
+                  (advance E Cn P X known.blocks.buf way.borrow-xor_at-then-done-n.new ks d (length X) inv.9
+                    way.xor_at-then-done-n.ensures.value streamed (omega (lengthks, way.r.is, way.if-done-n-2.is, lengthX))
+                    (omega (lengthks, way.r.is, way.if-done-n-2.is, lengthX)))
+              , omega (way.self-ctr-is, way.self-cached-is, way.r.is, inv.5, way.if-done-n-2.is, lengthX, fewer) )
+        | inr way ↦
+            let all : d ≡ length X = omega (inv.0, way.if-done-n-2.is, lengthX) in
+              ( subst (λ b. Done E Cn P X b (length X)) (sym way.buf-is)
+                  (subst (λ e. Done E Cn P X known.blocks.buf e) all inv.9)
+              , omega (way.self-ctr-is, way.self-cached-is, inv.2, inv.5, all) )
+      ] in
+      ( known.end-buf ∙ done-all E Cn P X known.if-done-n-2.buf (length X) finish.0 refl
+      , known.end-self ∙ triple-eq f.cipher known.args.self.old.0 f.first known.args.self.old.1 _ _ inv.3 inv.4 finish.1 )

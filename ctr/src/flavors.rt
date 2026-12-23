@@ -1,0 +1,161 @@
+// Copyright 2026 The aes-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The six flavors of counter block: which bits of the first block count the blocks, and in which byte order.
+
+use core::slice::{chunk_at_mut, copy_chunk_at};
+
+/// How a counter block is made from the first one. Contracts see a flavor as its width and byte order.
+pub trait Flavor: Drop {
+    ghost bits: { ℕ };
+    ghost big: { Bool };
+
+    /// Counter block `j`.
+    fn block(first: &[u8; 16], j: u128) -> [u8; 16]
+        ensures { result ≡ specs.counter bits big first.now j };
+
+    /// How many blocks the stream has: 2 ^ bits - 1, since the last one is never used.
+    fn blocks() -> u128
+        ensures { result ≡ 2 ^ bits - 1 };
+
+    /// The crate's name of the flavor.
+    fn name() -> &'static str;
+}
+
+/// The block number is added to the last 32 bits, read with the most significant byte first.
+#[derive(Clone, Copy, Debug, Drop)]
+pub struct Ctr32BE;
+
+impl Flavor for Ctr32BE {
+    ghost bits = { 32 };
+    ghost big = { true };
+
+    fn block(first: &[u8; 16], j: u128) -> [u8; 16] {
+        let mut out = *first;
+        let c = u32::from_be_bytes(copy_chunk_at::<u8, 4>(first.as_slice(), 12));
+        *chunk_at_mut::<u8, 4>(out.as_mut_slice(), 12) = c.wrapping_add((j % 0x1_0000_0000) as u32).to_be_bytes();
+        out
+    }
+
+    fn blocks() -> u128 {
+        u32::MAX as u128
+    }
+
+    fn name() -> &'static str {
+        "32BE"
+    }
+}
+
+/// The block number is added to the first 32 bits, read with the least significant byte first.
+#[derive(Clone, Copy, Debug, Drop)]
+pub struct Ctr32LE;
+
+impl Flavor for Ctr32LE {
+    ghost bits = { 32 };
+    ghost big = { false };
+
+    fn block(first: &[u8; 16], j: u128) -> [u8; 16] {
+        let mut out = *first;
+        let c = u32::from_le_bytes(copy_chunk_at::<u8, 4>(first.as_slice(), 0));
+        *chunk_at_mut::<u8, 4>(out.as_mut_slice(), 0) = c.wrapping_add((j % 0x1_0000_0000) as u32).to_le_bytes();
+        out
+    }
+
+    fn blocks() -> u128 {
+        u32::MAX as u128
+    }
+
+    fn name() -> &'static str {
+        "32LE"
+    }
+}
+
+/// The block number is added to the last 64 bits, read with the most significant byte first.
+#[derive(Clone, Copy, Debug, Drop)]
+pub struct Ctr64BE;
+
+impl Flavor for Ctr64BE {
+    ghost bits = { 64 };
+    ghost big = { true };
+
+    fn block(first: &[u8; 16], j: u128) -> [u8; 16] {
+        let mut out = *first;
+        let c = u64::from_be_bytes(copy_chunk_at::<u8, 8>(first.as_slice(), 8));
+        *chunk_at_mut::<u8, 8>(out.as_mut_slice(), 8) = c.wrapping_add((j % 0x1_0000_0000_0000_0000) as u64).to_be_bytes();
+        out
+    }
+
+    fn blocks() -> u128 {
+        u64::MAX as u128
+    }
+
+    fn name() -> &'static str {
+        "64BE"
+    }
+}
+
+/// The block number is added to the first 64 bits, read with the least significant byte first.
+#[derive(Clone, Copy, Debug, Drop)]
+pub struct Ctr64LE;
+
+impl Flavor for Ctr64LE {
+    ghost bits = { 64 };
+    ghost big = { false };
+
+    fn block(first: &[u8; 16], j: u128) -> [u8; 16] {
+        let mut out = *first;
+        let c = u64::from_le_bytes(copy_chunk_at::<u8, 8>(first.as_slice(), 0));
+        *chunk_at_mut::<u8, 8>(out.as_mut_slice(), 0) = c.wrapping_add((j % 0x1_0000_0000_0000_0000) as u64).to_le_bytes();
+        out
+    }
+
+    fn blocks() -> u128 {
+        u64::MAX as u128
+    }
+
+    fn name() -> &'static str {
+        "64LE"
+    }
+}
+
+/// The block number is added to the last 128 bits, read with the most significant byte first.
+#[derive(Clone, Copy, Debug, Drop)]
+pub struct Ctr128BE;
+
+impl Flavor for Ctr128BE {
+    ghost bits = { 128 };
+    ghost big = { true };
+
+    fn block(first: &[u8; 16], j: u128) -> [u8; 16] {
+        u128::from_be_bytes(*first).wrapping_add(j).to_be_bytes()
+    }
+
+    fn blocks() -> u128 {
+        u128::MAX as u128
+    }
+
+    fn name() -> &'static str {
+        "128BE"
+    }
+}
+
+/// The block number is added to the first 128 bits, read with the least significant byte first.
+#[derive(Clone, Copy, Debug, Drop)]
+pub struct Ctr128LE;
+
+impl Flavor for Ctr128LE {
+    ghost bits = { 128 };
+    ghost big = { false };
+
+    fn block(first: &[u8; 16], j: u128) -> [u8; 16] {
+        u128::from_le_bytes(*first).wrapping_add(j).to_le_bytes()
+    }
+
+    fn blocks() -> u128 {
+        u128::MAX as u128
+    }
+
+    fn name() -> &'static str {
+        "128LE"
+    }
+}

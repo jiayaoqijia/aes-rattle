@@ -1,0 +1,7 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A cipher is seen as its key. What a block becomes is `encrypt` and `decrypt` of FIPS 197, from
+-- `Rattle.aes_core.specs`. `Lemmas` has what callers may use.
+
+pub mod Lemmas

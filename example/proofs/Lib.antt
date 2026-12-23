@@ -1,0 +1,54 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.example.crate.needs use round_trip-returns-goal
+from Rattle.aes.specs.Lemmas.Inverse use Key
+from Rattle.aes_core.specs.Fips use Block, decrypt, encrypt
+from Rattle.cbc.specs.Lemmas use Bytes, decrypt-encrypt-padded
+from Rattle.cbc.specs use chain, pad, pad_len, unchain, well_padded
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌
+from RattleGenerated.Prelude use Err, Ok, Result, inl, inr, ⊤
+from native.Bool use eqb
+from native.List use length, take
+from std.Bool use cond, true, ◌&&◌
+from std.List use List
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+-- The text comes back: `decrypt-encrypt-padded`.
+pub round_trip-returns {𝓁} : round_trip-returns-goal {𝓁}
+round_trip-returns known =
+    let K = known.args.key.now in
+    let I = known.args.iv.now in
+    let M = known.args.msg.now in
+    let n : ℕ = length M / 16 + 1 in
+    let C : List ℕ = chain (encrypt K) I n (pad M) in
+    let enc-is : known.inner_iv_init.result ≡ (K, I) =
+      known.inner_iv_init.ensures.value ∙ ap (λ c. (c, I)) known.new-cipher.ensures.value in
+    let dec-is : known.inner_iv_init-2.result ≡ (K, I) =
+      known.inner_iv_init-2.ensures.value ∙ ap (λ c. (c, I)) known.new-cipher.ensures.value in
+    let c-is : known.as_slice.result.now ≡ C =
+      known.as_slice.ensures.value ∙ known.encrypt_padded_vec-sealed.ensures.value
+        ∙ ap (λ s. chain (encrypt s.0) s.1 n (pad M)) enc-is in
+    let key : Key K = (inl known.ranges.key-length, known.ranges.key-items) in
+    let block : Block I = (known.ranges.iv-length, known.ranges.iv-items) in
+    let back = decrypt-encrypt-padded K I M key block known.ranges.msg-items in
+    let P : List ℕ = unchain (decrypt K) I (length C / 16) C in
+    let whole : length C % 16 ≡ 0 = ap (λ l. l % 16) back.0 ∙ omega in
+    let fine : (eqb (length C % 16) 0 && well_padded P) ≡ true = grind_qf (whole, back.2) in
+    let motive = λ (s : _) (inp : List ℕ).
+      cond (eqb (length inp % 16) 0 && well_padded (unchain (decrypt s.0) s.1 (length inp / 16) inp))
+        (known.decrypt_padded_vec.result ≡ Ok (take (length inp - pad_len (unchain (decrypt s.0) s.1 (length inp / 16) inp))
+                                                (unchain (decrypt s.0) s.1 (length inp / 16) inp)))
+        (elim known.decrypt_padded_vec.result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ]) in
+    let said : motive (K, I) C =
+      subst (λ inp. motive (K, I) inp) c-is (subst (λ s. motive s known.as_slice.result.now) dec-is known.decrypt_padded_vec.ensures.value) in
+    let ok = subst (λ b. cond b
+        (known.decrypt_padded_vec.result ≡ Ok (take (length C - pad_len P) P))
+        (elim known.decrypt_padded_vec.result [ Ok _ ↦ ⊥ | Err _ ↦ ⊤ ])) fine said in
+      ok ∙ ap Ok back.3

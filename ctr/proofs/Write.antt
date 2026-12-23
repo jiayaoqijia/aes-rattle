@@ -1,0 +1,29 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `zeros`, the first half of `try_write_keystream`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Write ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.ctr.crate.needs use zeros-returns-goal, zeros-zero-preserved-goal
+from Rattle.ctr.crate.proofs.Stream use zero-end, zero-step
+from native.List use drop, length, replicate, set
+from std.List use List, ◌++◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub zeros-zero-preserved {𝓁} : zeros-zero-preserved-goal {𝓁}
+zeros-zero-preserved known =
+    let inv = known.zero.invariant in
+    let next : suc known.zero.i ≡ known.i.result = omega known.i.is in
+      ( inv.0, omega (known.i.is, known.zero-test.is)
+      , ap (λ b. set b known.zero.i 0) inv.2
+          ∙ zero-step known.args.buf.old known.zero.i (omega (inv.0, known.zero-test.is))
+          ∙ ap (λ m. replicate m 0 ++ drop m known.args.buf.old) next )
+
+pub zeros-returns {𝓁} : zeros-returns-goal {𝓁}
+zeros-returns known =
+    let inv = known.zero.invariant in
+      known.end-buf ∙ inv.2
+        ∙ zero-end known.args.buf.old known.zero.i (omega (inv.0, known.zero-test.is)) (omega (inv.0, inv.1))

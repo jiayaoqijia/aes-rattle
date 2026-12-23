@@ -1,0 +1,57 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The padding loops.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Pad ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cbc.crate.needs use
+    impl-Encryptor-C-encrypt_padded_vec-pad-preserved-goal, pad_in_place-pad-init-goal, pad_in_place-pad-preserved-goal
+from Rattle.cbc.crate.proofs.Chain use pad-start, rep-snoc, set-next
+from native.List use drop, length, length-append, length-replicate, length-set, length-take, replicate, set, take
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub pad_in_place-pad-init {𝓁} : pad_in_place-pad-init-goal {𝓁}
+pad_in_place-pad-init known =
+    ( omega, omega (known.end.is), known.end.is, omega (known.end.is, known.requires), known.k.is, refl-length
+    , pad-start known.args.buf.old known.args.msg_len known.k.result )
+  where
+    refl-length : length known.args.buf.old ≡ length known.args.buf.old
+    refl-length = omega
+
+pub pad_in_place-pad-preserved {𝓁} : pad_in_place-pad-preserved-goal {𝓁}
+pad_in_place-pad-preserved known =
+    let inv = known.pad.invariant in
+    let X : List ℕ = known.args.buf.old in
+    let m : ℕ = known.args.msg_len in
+    let i : ℕ = known.pad.i in
+    let k : ℕ = known.k.result in
+    let A : List ℕ = take m X ++ replicate (i - m) k in
+    let lengthA : length A ≡ i =
+      length-append (take m X) (replicate (i - m) k)
+        ∙ omega (length-take m X, length-replicate (i - m) k, inv.0, inv.1, inv.3) in
+    let next : suc (i - m) ≡ known.i.result - m = omega (known.i.is, inv.0) in
+    let after : suc i ≡ known.i.result = omega known.i.is in
+      ( omega (known.i.is, inv.0), omega (known.i.is, known.pad-test.is), inv.2, inv.3, inv.4
+      , length-set known.pad.buf i k ∙ inv.5
+      , ap (λ b. set b i k) inv.6
+          ∙ set-next A X i k lengthA (omega (known.pad-test.is, inv.1, inv.3))
+          ∙ ap (λ r. r ++ drop (suc i) X) (append_assoc (take m X) (replicate (i - m) k) [ k ])
+          ∙ ap (λ r. (take m X ++ r) ++ drop (suc i) X) (rep-snoc (i - m) k)
+          ∙ ap (λ r. (take m X ++ replicate r k) ++ drop (suc i) X) next
+          ∙ ap (λ j. (take m X ++ replicate (known.i.result - m) k) ++ drop j X) after )
+
+pub impl-Encryptor-C-encrypt_padded_vec-pad-preserved {𝓁} : impl-Encryptor-C-encrypt_padded_vec-pad-preserved-goal {𝓁}
+impl-Encryptor-C-encrypt_padded_vec-pad-preserved generics known =
+    let inv = known.pad.invariant in
+    let M : List ℕ = known.args.msg.now in
+    let m : ℕ = known.len-m.result in
+    let j : ℕ = known.pad.j in
+    let k : ℕ = known.k.result in
+    let next : suc (j - m) ≡ known.j.result - m = omega (known.j.is, inv.0) in
+      ( omega (known.j.is, inv.0), omega (known.j.is, known.pad-test.is), inv.2, inv.3, inv.4
+      , known.push-2.ensures.value ∙ ap (λ o. o ++ [ k ]) inv.5 ∙ append_assoc M (replicate (j - m) k) [ k ]
+          ∙ ap (λ r. M ++ r) (rep-snoc (j - m) k ∙ ap (λ n. replicate n k) next) )

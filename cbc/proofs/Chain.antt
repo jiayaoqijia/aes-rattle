@@ -1,0 +1,135 @@
+-- Copyright 2026 The aes-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Chaining one block more, chaining in front of other bytes, and padding one byte more.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.aes_core.specs.Fips use sum
+from Rattle.cbc.specs.Mode use chain, chained, pad, padded_length, unchain, unchained
+from native.List use
+    drop, drop-append, drop-append_of_le, drop-drop, drop_left, drop_of_length-le, length, length-append, length-drop, length-replicate,
+    replicate, replicate-append-replicate, set, set-eq-take-append-cons-drop, take, take-append-drop, take-append_of_le, take_left
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- One block more of `chain`, and the block it ends in.
+pub chain-snoc : (E : List ℕ → List ℕ) (iv : List ℕ) (b : ℕ) (X : List ℕ) →
+    (chain E iv (suc b) X ≡ chain E iv b X ++ E (sum (take 16 (drop (16 * b) X)) (chained E iv b X)))
+    × (chained E iv (suc b) X ≡ E (sum (take 16 (drop (16 * b) X)) (chained E iv b X)))
+unfolding drop
+chain-snoc E iv zero X = (append-nil _, refl)
+chain-snoc E iv (suc b) X =
+    let c : List ℕ = E (sum (take 16 X) iv) in
+    let ih = chain-snoc E c b (drop 16 X) in
+    let at : 16 + 16 * b ≡ 16 * suc b = omega in
+    let ee : drop (16 * b) (drop 16 X) ≡ drop (16 * suc b) X = drop-drop (16 * b) 16 X ∙ ap (λ m. drop m X) at in
+      ( ap (λ r. c ++ r) ih.0 ∙ sym (append_assoc c (chain E c b (drop 16 X)) _)
+          ∙ ap (λ d. (c ++ chain E c b (drop 16 X)) ++ E (sum (take 16 d) (chained E c b (drop 16 X)))) ee
+      , ih.1 ∙ ap (λ d. E (sum (take 16 d) (chained E c b (drop 16 X)))) ee )
+
+-- One block more of `unchain`, and the block it ends in.
+pub unchain-snoc : (D : List ℕ → List ℕ) (iv : List ℕ) (b : ℕ) (Y : List ℕ) →
+    (unchain D iv (suc b) Y ≡ unchain D iv b Y ++ sum (D (take 16 (drop (16 * b) Y))) (unchained iv b Y))
+    × (unchained iv (suc b) Y ≡ take 16 (drop (16 * b) Y))
+unfolding drop
+unchain-snoc D iv zero Y = (append-nil _, refl)
+unchain-snoc D iv (suc b) Y =
+    let c : List ℕ = take 16 Y in
+    let s : List ℕ = sum (D c) iv in
+    let ih = unchain-snoc D c b (drop 16 Y) in
+    let at : 16 + 16 * b ≡ 16 * suc b = omega in
+    let ee : drop (16 * b) (drop 16 Y) ≡ drop (16 * suc b) Y = drop-drop (16 * b) 16 Y ∙ ap (λ m. drop m Y) at in
+      ( ap (λ r. s ++ r) ih.0 ∙ sym (append_assoc s (unchain D c b (drop 16 Y)) _)
+          ∙ ap (λ d. (s ++ unchain D c b (drop 16 Y)) ++ sum (D (take 16 d)) (unchained c b (drop 16 Y))) ee
+      , ih.1 ∙ ap (take 16) ee )
+
+-- `chain` reads only its n blocks.
+pub chain-prefix : (E : List ℕ → List ℕ) (iv : List ℕ) (n : ℕ) (A B : List ℕ) → 16 * n ≤ length A →
+    chain E iv n (A ++ B) ≡ chain E iv n A
+chain-prefix E iv zero A B h = refl
+chain-prefix E iv (suc n) A B h =
+    let t : take 16 (A ++ B) ≡ take 16 A = take-append_of_le 16 A B (omega h) in
+    let d : drop 16 (A ++ B) ≡ drop 16 A ++ B = drop-append_of_le 16 A B (omega h) in
+    let c : List ℕ = E (sum (take 16 A) iv) in
+    let rest : 16 * n ≤ length (drop 16 A) = omega (length-drop 16 A, h) in
+      ap₂ (λ x y. E (sum x iv) ++ chain E (E (sum x iv)) n y) t d
+        ∙ ap (λ r. c ++ r) (chain-prefix E c n (drop 16 A) B rest)
+
+-- So does `unchain`.
+pub unchain-prefix : (D : List ℕ → List ℕ) (iv : List ℕ) (n : ℕ) (A B : List ℕ) → 16 * n ≤ length A →
+    unchain D iv n (A ++ B) ≡ unchain D iv n A
+unchain-prefix D iv zero A B h = refl
+unchain-prefix D iv (suc n) A B h =
+    let t : take 16 (A ++ B) ≡ take 16 A = take-append_of_le 16 A B (omega h) in
+    let d : drop 16 (A ++ B) ≡ drop 16 A ++ B = drop-append_of_le 16 A B (omega h) in
+    let rest : 16 * n ≤ length (drop 16 A) = omega (length-drop 16 A, h) in
+      ap₂ (λ x y. sum (D x) iv ++ unchain D x n y) t d
+        ∙ ap (λ r. sum (D (take 16 A)) iv ++ r) (unchain-prefix D (take 16 A) n (drop 16 A) B rest)
+
+pub length-pad : (M : List ℕ) → length (pad M) ≡ padded_length (length M)
+length-pad M =
+    length-append M (replicate (16 - length M % 16) (16 - length M % 16))
+      ∙ omega (length-replicate (16 - length M % 16) (16 - length M % 16))
+
+-- One byte more of the padding.
+pub rep-snoc : (j k : ℕ) → replicate j k ++ [ k ] ≡ replicate (suc j) k
+unfolding replicate
+rep-snoc j k =
+    let e : j + 1 ≡ suc j = omega in
+      replicate-append-replicate j 1 k ∙ ap (λ m. replicate m k) e
+
+pub set-next : (A X : List ℕ) (i v : ℕ) → length A ≡ i → i < length X →
+    set (A ++ drop i X) i v ≡ (A ++ [ v ]) ++ drop (suc i) X
+set-next A X i v long below =
+    let D : List ℕ = drop i X in
+    let lengthD : length D ≡ length X - i = length-drop i X in
+    let front : take i (A ++ D) ≡ A = ap (λ m. take m (A ++ D)) (sym long) ∙ take_left A D in
+    let one : suc i - length A ≡ 1 = omega long in
+    let next : i + 1 ≡ suc i = omega in
+    let back : drop (suc i) (A ++ D) ≡ drop (suc i) X =
+      drop-append (suc i) A D ∙ ap (λ r. r ++ drop (suc i - length A) D) (drop_of_length-le A {i = suc i} (omega long))
+        ∙ ap (λ m. drop m D) one ∙ drop-drop 1 i X ∙ ap (λ m. drop m X) next in
+      set-eq-take-append-cons-drop (A ++ D) i v (omega (length-append A D, long, lengthD, below))
+        ∙ ap₂ (λ a r. a ++ v ∷ r) front back
+        ∙ sym (append_assoc A [ v ] (drop (suc i) X))
+
+-- Block b of a buffer whose first b blocks are done, and the buffer once block b is written.
+pub splice : (C X B : List ℕ) (b : ℕ) → length C ≡ 16 * b → length B ≡ 16 → 16 * b + 16 ≤ length X →
+    (take 16 (drop (16 * b) (C ++ drop (16 * b) X)) ≡ take 16 (drop (16 * b) X))
+    × (take (16 * b) (C ++ drop (16 * b) X) ++ B ++ drop (16 * b + 16) (C ++ drop (16 * b) X)
+        ≡ (C ++ B) ++ drop (16 * suc b) X)
+splice C X B b lengthC lengthB fits =
+    let D : List ℕ = drop (16 * b) X in
+    let front : take (16 * b) (C ++ D) ≡ C = ap (λ m. take m (C ++ D)) (sym lengthC) ∙ take_left C D in
+    let rest : drop (16 * b) (C ++ D) ≡ D = ap (λ m. drop m (C ++ D)) (sym lengthC) ∙ drop_left C D in
+    let over : 16 * b + 16 - length C ≡ 16 = omega lengthC in
+    let at : 16 * b + 16 ≡ 16 * suc b = omega in
+    let back : drop (16 * b + 16) (C ++ D) ≡ drop (16 * suc b) X =
+      drop-append (16 * b + 16) C D
+        ∙ ap (λ r. r ++ drop (16 * b + 16 - length C) D) (drop_of_length-le C {i = 16 * b + 16} (omega lengthC))
+        ∙ ap (λ m. drop m D) over ∙ drop-drop 16 (16 * b) X ∙ ap (λ m. drop m X) at in
+      ( ap (take 16) rest, ap₂ (λ f r. f ++ B ++ r) front back )
+
+-- No padding written yet.
+pub pad-start : (X : List ℕ) (m k : ℕ) → X ≡ (take m X ++ replicate (m - m) k) ++ drop m X
+unfolding replicate
+pad-start X m k =
+    let none : m - m ≡ 0 = omega in
+      sym (take-append-drop m X)
+        ∙ ap (λ r. r ++ drop m X) (sym (append-nil (take m X)) ∙ ap (λ j. take m X ++ replicate j k) (sym none))
+
+-- What lies after a text copied to the start of a buffer.
+pub drop-after : (A O : List ℕ) (m P : ℕ) → length A ≡ m → m ≤ P → drop P (A ++ drop m O) ≡ drop P O
+drop-after A O m P long le =
+    let over : P - length A ≡ P - m = ap (λ k. P - k) long in
+    let sum-is : m + (P - m) ≡ P = omega le in
+      drop-append P A (drop m O)
+        ∙ ap (λ r. r ++ drop (P - length A) (drop m O)) (drop_of_length-le A {i = P} (omega (long, le)))
+        ∙ ap (λ k. drop k (drop m O)) over ∙ drop-drop (P - m) m O ∙ ap (λ k. drop k O) sum-is
+
+-- Not bad, as a well padded block is.
+pub bool-check : (k n : ℕ) (x : Bool) → 16 ≤ n →
+    not ((eqb k 0 || ltb 16 k) || x) ≡ (leb 16 n && (ltb 0 k && (leb k 16 && not x)))
+bool-check k n x big = grind_qf
